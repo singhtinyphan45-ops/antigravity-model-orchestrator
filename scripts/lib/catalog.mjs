@@ -91,42 +91,85 @@ function discoverCodexModels(spec) {
   const buf = fs.readFileSync(exePath);
   const text = buf.toString("latin1");
 
-  const startIdx = text.indexOf('"slug": "gpt-6-astra"');
-  if (startIdx === -1) return null;
+  // Locate the start of the embedded models.json dynamically without hardcoding any model slug
+  const startMatch = /\{\s*"models":\s*\[\s*\{\s*"slug":/.exec(text);
+  if (!startMatch) return null;
 
-  const chunk = text.slice(Math.max(0, startIdx - 200), Math.min(text.length, startIdx + 950_000));
-  const re = /"slug":\s*"([^"]+)"[\s\S]{1,1800}?"display_name":\s*"([^"]+)"[\s\S]{1,400}?"description":\s*"([^"]+)"/g;
+  const startIdx = startMatch.index;
+  const chunk = text.slice(startIdx, Math.min(text.length, startIdx + 1_200_000));
+
+  // Extract balanced JSON object for {"models": [...]}
+  let parsedCatalog = null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < chunk.length; i++) {
+    const ch = chunk[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\") {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inString = !inString;
+      continue;
+    }
+    if (!inString) {
+      if (ch === "{") depth++;
+      else if (ch === "}") {
+        depth--;
+        if (depth === 0) {
+          try {
+            parsedCatalog = JSON.parse(chunk.slice(0, i + 1));
+          } catch {
+            parsedCatalog = null;
+          }
+          break;
+        }
+      }
+    }
+  }
 
   const activeModels = [];
   const prunedModels = [];
   const seen = new Set();
 
-  let match;
-  while ((match = re.exec(chunk)) !== null) {
-    const slug = match[1].trim();
-    const displayName = match[2].trim();
-    const desc = match[3].trim();
-    if (seen.has(slug)) continue;
-    seen.add(slug);
+  if (parsedCatalog && Array.isArray(parsedCatalog.models)) {
+    for (const item of parsedCatalog.models) {
+      const slug = (item.slug || "").trim();
+      if (!slug || seen.has(slug)) continue;
+      seen.add(slug);
 
-    // Filter out internal helper models and legacy/older models
-    const isInternal = slug === "codex-auto-review" || slug.includes("daybreak-red");
-    const isLegacyOrOld = /\b(Legacy|Older generation|Older balanced|Older fast)\b/i.test(desc);
+      const displayName = (item.display_name || slug).trim();
+      const desc = (item.description || "").trim();
+      const isInternal = slug === "codex-auto-review" || slug.includes("daybreak-red") || item.visibility === "hide";
+      const isLegacyOrOld = /\b(Legacy|Older generation|Older balanced|Older fast)\b/i.test(desc);
 
-    if (isInternal) continue;
-    if (isLegacyOrOld) {
-      prunedModels.push({ id: slug, reason: `Marked as '${desc}' in codex.exe` });
-      continue;
+      if (isInternal) continue;
+      if (isLegacyOrOld) {
+        prunedModels.push({ id: slug, reason: `Marked as '${desc}' in codex.exe` });
+        continue;
+      }
+
+      const efforts = Array.isArray(item.supported_reasoning_levels)
+        ? item.supported_reasoning_levels.map((r) => r.effort).filter(Boolean)
+        : ["low", "medium", "high", "xhigh", "max"];
+      const defaultEffort = item.default_reasoning_level || efforts[0] || "medium";
+
+      activeModels.push({
+        id: slug,
+        name: desc ? `${displayName} (${desc.replace(/\.$/, "")})` : displayName,
+        efforts,
+        defaultEffort,
+        status: "active",
+      });
     }
-
-    activeModels.push({
-      id: slug,
-      name: `${displayName} (${desc.replace(/\.$/, "")})`,
-      status: "active",
-    });
   }
 
-  // Also record explicitly retired models found in codex binary migration table
+  // Record explicitly retired models found in codex binary migration table
   for (const [oldId, replacement] of Object.entries(KNOWN_RETIRED_MODELS.codex)) {
     if (!prunedModels.some((p) => p.id === oldId)) {
       prunedModels.push({
@@ -138,9 +181,11 @@ function discoverCodexModels(spec) {
   }
 
   if (activeModels.length === 0) return null;
+  const preferredDefault =
+    activeModels.find((m) => m.id === "gpt-6.2-astra")?.id || activeModels[0].id;
   return {
     source: `codex.exe bundled catalog (${path.basename(exePath)})`,
-    defaultModel: activeModels[0].id,
+    defaultModel: preferredDefault,
     models: activeModels,
     pruned: prunedModels,
   };
@@ -407,18 +452,22 @@ export async function refreshModelCatalogs(dataDir, { target = "" } = {}) {
       return true;
     });
 
-    // Check if previous defaultModel was retired or removed, and auto-migrate it
+    // Check if previous defaultModel was retired, removed, or marked as "Previous generation" while a newer flagship exists
     let nextDefault = prevDefault;
     let migratedFrom = "";
+    const prevEntryInDiscovery = discovery?.models?.find((m) => m.id === prevDefault);
+    const isPrevGenDefault =
+      prevEntryInDiscovery && /\bPrevious generation\b/i.test(prevEntryInDiscovery.name || "");
+
     if (retiredMap[prevDefault]) {
       migratedFrom = prevDefault;
       nextDefault = retiredMap[prevDefault];
       totalDefaultMigrated++;
     } else if (
       discovery &&
-      prevDefault &&
-      !nextModels.some((m) => m.id === prevDefault) &&
-      discovery.defaultModel
+      discovery.defaultModel &&
+      discovery.defaultModel !== prevDefault &&
+      (!prevDefault || !nextModels.some((m) => m.id === prevDefault) || isPrevGenDefault)
     ) {
       migratedFrom = prevDefault;
       nextDefault = discovery.defaultModel;
