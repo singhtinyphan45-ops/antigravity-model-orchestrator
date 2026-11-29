@@ -1,0 +1,21 @@
+{
+  "name": "model-orchestrator",
+  "displayName": "Model Orchestrator",
+  "version": "1.2.0",
+  "description": "Multi-model & coding CLI orchestrator for Antigravity: visual side-pane console, intermediate quality gates with auto-rework loops, separated model & thinking effort controls, and live catalog sync across Gemini, Codex, Claude Code, DeepSeek (dsh), OpenRouter, and Ollama.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "singhtinyphan45-ops",
+    "url": "https://github.com/singhtinyphan45-ops"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/singhtinyphan45-ops/antigravity-model-orchestrator.git"
+  },
+  "homepage": "https://github.com/singhtinyphan45-ops/antigravity-model-orchestrator",
+  "suggestedPrompts": [
+    "打开 Model Orchestrator 侧边栏控制台并检查当前可用的 AI 模型与思考等级",
+    "启动多模型带关卡协同流水线：由我(Gemini)写代码，交给 Codex(gpt-6-astra · xhigh)做审查并打回修改",
+    "召集 Antigravity、Codex、Claude 和 DeepSeek 组成多模型评审团并行评估当前架构方案"
+  ]
+}
