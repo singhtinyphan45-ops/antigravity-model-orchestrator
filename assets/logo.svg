@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Model Orchestrator Logo">
+  <defs>
+    <linearGradient id="hubGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
+    </linearGradient>
+    <linearGradient id="ringGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#14B8A6" stop-opacity="0.75"/>
+    </linearGradient>
+  </defs>
+  <!-- 10% transparent padding: artwork stays within 26..230 -->
+  <circle cx="128" cy="128" r="88" fill="none" stroke="url(#ringGrad)" stroke-width="6" stroke-dasharray="12 8"/>
+  <!-- Connection spokes -->
+  <g stroke="#64748B" stroke-width="5" stroke-linecap="round" opacity="0.75">
+    <line x1="128" y1="128" x2="128" y2="48"/>
+    <line x1="128" y1="128" x2="198" y2="168"/>
+    <line x1="128" y1="128" x2="58" y2="168"/>
+  </g>
+  <!-- Satellite model nodes -->
+  <circle cx="128" cy="48" r="20" fill="#10B981" stroke="#FFFFFF" stroke-width="4"/>
+  <circle cx="198" cy="168" r="20" fill="#F59E0B" stroke="#FFFFFF" stroke-width="4"/>
+  <circle cx="58" cy="168" r="20" fill="#EC4899" stroke="#FFFFFF" stroke-width="4"/>
+  <!-- Central orchestrator hub -->
+  <circle cx="128" cy="128" r="36" fill="url(#hubGrad)" stroke="#FFFFFF" stroke-width="5"/>
+  <path d="M114 128 L124 138 L144 116" fill="none" stroke="#FFFFFF" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
