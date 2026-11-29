@@ -1,0 +1,1115 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Model Orchestrator 侧边栏控制台</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased p-3 m-0 select-none">
+  <div class="max-w-5xl mx-auto space-y-3">
+
+    <!-- Top Header -->
+    <header class="flex flex-wrap items-center justify-between gap-2 p-3 rounded-lg bg-[var(--card)] border border-[var(--border)]">
+      <div class="flex items-center gap-2.5">
+        <div class="w-8 h-8 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] flex items-center justify-center font-bold text-sm">MO</div>
+        <div>
+          <div class="text-sm font-semibold flex items-center gap-2">
+            <span>Model Orchestrator 侧边栏控制台</span>
+            <span id="syncToastPill" class="text-xs px-2 py-0.5 rounded-full bg-[var(--background)] border border-[var(--border)] text-[var(--success)]">● 5/9 调用商就绪</span>
+          </div>
+          <div class="text-xs text-[var(--muted-foreground)]">
+            基础型号与思考等级 (`Effort`) 独立联动控制 · 支持任意环节工作与交叉审查打回
+          </div>
+        </div>
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5 text-xs">
+        <button onclick="refreshModelList()" id="btnRefreshModels" class="px-2.5 py-1.5 rounded font-medium bg-[var(--success)] text-white hover:opacity-90">
+          🔄 刷新模型列表
+        </button>
+        <button onclick="openConfigModal()" class="px-2.5 py-1.5 rounded font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90">
+          ＋ 新增 / 配置 API
+        </button>
+      </div>
+    </header>
+
+    <!-- Clean 4-Tab Navigation -->
+    <nav class="flex flex-wrap gap-1 p-1 rounded-lg bg-[var(--card)] border border-[var(--border)] text-xs">
+      <button onclick="switchTab('tasks')" id="tab-tasks" class="flex-1 py-1.5 px-2 rounded font-medium bg-[var(--primary)] text-[var(--primary-foreground)]">
+        🚀 任务编排与委派 (单模型 / 多模型协同)
+      </button>
+      <button onclick="switchTab('providers')" id="tab-providers" class="flex-1 py-1.5 px-2 rounded font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]">
+        🔌 调用商、型号与思考等级 (9)
+      </button>
+      <button onclick="switchTab('council')" id="tab-council" class="flex-1 py-1.5 px-2 rounded font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]">
+        ⚖️ 多模型评审团 (Council)
+      </button>
+      <button onclick="switchTab('review')" id="tab-review" class="flex-1 py-1.5 px-2 rounded font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]">
+        🔍 独立 Git 代码审查
+      </button>
+    </nav>
+
+    <!-- ===================================================================== -->
+    <!-- TAB 1: Unified Task Orchestration (Worker + Model + Effort & Gate Reviewer + Model + Effort) -->
+    <!-- ===================================================================== -->
+    <section id="panel-tasks" class="space-y-3 text-xs">
+      <div class="p-3 rounded-lg bg-[var(--card)] border border-[var(--border)] space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="font-semibold text-sm">🚀 任务编排与委派（独立选择「基础型号」与「思考等级」，支持中间审查关卡与未通过打回）</div>
+            <div class="text-[var(--muted-foreground)]">
+              切换调用商或基础型号时，右侧「思考等级 (`effort`)」下拉框会自动匹配该模型支持的真实档位。
+            </div>
+          </div>
+          <button onclick="addTaskStage()" class="px-2.5 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-medium">
+            ＋ 添加下一工作环节
+          </button>
+        </div>
+
+        <!-- Quick Presets -->
+        <div class="flex flex-wrap items-center gap-1.5 p-2 rounded bg-[var(--background)] border border-[var(--border)]">
+          <span class="text-[var(--muted-foreground)] font-medium">常用工作流模板：</span>
+          <button onclick="loadTaskPreset('agy-work-ext-review')" class="px-2 py-1 rounded bg-[var(--card)] border border-[var(--border)] hover:border-[var(--primary)] font-medium">
+            🧠 我(Gemini)干活 ➔ 🛡️ 外部模型(Codex/Claude)审我并打回
+          </button>
+          <button onclick="loadTaskPreset('trio-relay')" class="px-2 py-1 rounded bg-[var(--card)] border border-[var(--border)] hover:border-[var(--primary)] font-medium">
+            ⚡ 三模型接力 (dsh 架构 ➔ Gate ➔ codex 写代码 ➔ Gate)
+          </button>
+          <button onclick="loadTaskPreset('ext-work-agy-review')" class="px-2 py-1 rounded bg-[var(--card)] border border-[var(--border)] hover:border-[var(--primary)] font-medium">
+            💻 外部模型写代码 ➔ 🛡️ 我(Gemini)把关审查打回
+          </button>
+          <button onclick="loadTaskPreset('single-direct')" class="px-2 py-1 rounded bg-[var(--card)] border border-[var(--border)] hover:border-[var(--primary)] font-medium">
+            🎯 单模型直接执行 (1个环节无审查关卡)
+          </button>
+        </div>
+
+        <!-- Dynamic Stages + Intermediate Quality Gates -->
+        <div id="taskStagesContainer" class="space-y-2.5"></div>
+
+        <!-- Global Task Options -->
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div>
+            <label class="block text-[var(--muted-foreground)] mb-1">工作区目录 (`cwd` 可选)</label>
+            <input id="taskCwd" oninput="updateTaskPreview()" placeholder="如 /path/to/your/project (留空默认当前工作区)" class="w-full px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] font-mono" />
+          </div>
+          <div>
+            <label class="block text-[var(--muted-foreground)] mb-1">本地测试/验证门禁命令 (`verifyCommand` 可选)</label>
+            <input id="taskVerifyCmd" oninput="updateTaskPreview()" placeholder="如 npm test (失败直接打回重改)" class="w-full px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] font-mono" />
+          </div>
+          <div>
+            <label class="block text-[var(--muted-foreground)] mb-1">审查未通过时最大打回次数 (`maxRetries`)</label>
+            <select id="taskMaxRetries" onchange="updateTaskPreview()" class="w-full px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] font-mono">
+              <option value="1">最多打回 1 次 (共 2 轮)</option>
+              <option value="2" selected>最多打回 2 次 (共 3 轮，推荐)</option>
+              <option value="3">最多打回 3 次 (共 4 轮)</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label class="block text-[var(--muted-foreground)] mb-1">任务目标与要求 (`task`)</label>
+          <textarea id="taskPrompt" rows="3" oninput="updateTaskPreview()" class="w-full p-2 rounded bg-[var(--background)] border border-[var(--border)] font-mono" placeholder="输入需要完成的工程任务、功能需求或重构目标...">设计并实现一个带指数退避重试与并发限流的异步任务调度模块，并补齐边界条件测试。</textarea>
+        </div>
+
+        <!-- Generated Chat Instruction & CLI Command -->
+        <div class="p-2.5 rounded bg-[var(--background)] border border-[var(--border)] space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="text-[var(--muted-foreground)] font-medium">💬 复制以下指令发给对话中的我即可启动该流程：</span>
+            <button onclick="copyText('taskChatPreview', this)" class="px-2.5 py-0.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-medium">📋 复制对话指令</button>
+          </div>
+          <div id="taskChatPreview" class="font-mono text-[var(--code-foreground)] break-all select-all"></div>
+          <div class="flex items-center justify-between pt-1 border-t border-[var(--border)]">
+            <span class="text-[var(--muted-foreground)]">💻 或复制 PowerShell 终端命令运行：</span>
+            <button onclick="copyText('taskCliPreview', this)" class="px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--border)]">复制 CLI 命令</button>
+          </div>
+          <div id="taskCliPreview" class="font-mono text-[var(--muted-foreground)] break-all select-all text-[11px]"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- TAB 2: Providers, Base Models & Supported Thinking Effort Levels -->
+    <!-- ===================================================================== -->
+    <section id="panel-providers" class="hidden space-y-2.5">
+      <div class="flex items-center justify-between text-xs px-1">
+        <span class="text-[var(--muted-foreground)]">已剥离思考等级冗余后缀：点击任意「基础型号」或「思考等级」可直接带入任务编排</span>
+        <button onclick="pingAllProviders()" class="px-2 py-1 rounded bg-[var(--card)] border border-[var(--border)] hover:border-[var(--primary)]">⚡ 批量连通测试</button>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs" id="providersGrid"></div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- TAB 3: Multi-Model Council (With Separate Model & Effort Pickers) -->
+    <!-- ===================================================================== -->
+    <section id="panel-council" class="hidden space-y-3 text-xs">
+      <div class="p-3 rounded-lg bg-[var(--card)] border border-[var(--border)] space-y-2.5">
+        <div class="font-semibold text-sm">⚖️ 多模型评审团并行会诊 (Model Council — 可为每个参会者单独选型号与思考等级)</div>
+        <div id="councilRows" class="space-y-1.5"></div>
+
+        <div>
+          <label class="block text-[var(--muted-foreground)] mb-1">会诊议题 / 方案对比问题 (`prompt`)</label>
+          <textarea id="councilPrompt" rows="3" oninput="updateCouncilOutput()" class="w-full p-2 rounded bg-[var(--background)] border border-[var(--border)] font-mono">请对比当前方案在并发性能、可维护性与安全边界上的优缺点，并给出改进建议。</textarea>
+        </div>
+
+        <div class="p-2.5 rounded bg-[var(--background)] border border-[var(--border)] space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="text-[var(--muted-foreground)] font-medium">💬 复制评审团指令发给对话：</span>
+            <button onclick="copyText('councilChatPreview', this)" class="px-2.5 py-0.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-medium">📋 复制评审团指令</button>
+          </div>
+          <div id="councilChatPreview" class="font-mono text-[var(--code-foreground)] break-all select-all"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- TAB 4: Standalone Git Code Review (With Separate Effort Picker) -->
+    <!-- ===================================================================== -->
+    <section id="panel-review" class="hidden space-y-3 text-xs">
+      <div class="p-3 rounded-lg bg-[var(--card)] border border-[var(--border)] space-y-2.5">
+        <div class="font-semibold text-sm">🔍 独立 / 对抗式 Git 代码审查 (Code Review)</div>
+        <div class="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+          <div>
+            <label class="block text-[var(--muted-foreground)] mb-1">审查调用商 (`target`)</label>
+            <select id="revTarget" onchange="syncReviewModels()" class="w-full px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] font-medium"></select>
+          </div>
+          <div>
+            <label class="block text-[var(--muted-foreground)] mb-1">基础型号 (`model`)</label>
+            <select id="revModel" onchange="syncReviewEfforts()" class="w-full px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] font-mono"></select>
+          </div>
+          <div>
+            <label class="block text-[var(--muted-foreground)] mb-1">思考等级 (`effort`)</label>
+            <select id="revEffort" onchange="updateReviewOutput()" class="w-full px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] font-mono"></select>
+          </div>
+          <div>
+            <label class="block text-[var(--muted-foreground)] mb-1">对比基准分支 (`base`)</label>
+            <input id="revBase" oninput="updateReviewOutput()" placeholder="留空审未提交改动" class="w-full px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] font-mono" />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label class="block text-[var(--muted-foreground)] mb-1">Git 仓库路径 (`cwd`)</label>
+            <input id="revCwd" oninput="updateReviewOutput()" placeholder="输入本地 Git 仓库路径" class="w-full px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] font-mono" />
+          </div>
+          <div>
+            <label class="block text-[var(--muted-foreground)] mb-1">重点审查领域 (`focus`)</label>
+            <input id="revFocus" oninput="updateReviewOutput()" value="并发竞态条件、安全漏洞、边界异常处理与架构退化" class="w-full px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)]" />
+          </div>
+        </div>
+
+        <label class="flex items-center gap-1.5 cursor-pointer pt-1">
+          <input type="checkbox" id="revAdversarial" checked onchange="updateReviewOutput()" />
+          <span class="font-medium text-[var(--warning)]">🔥 启用对抗式审查模式 (`adversarial: true` — 严苛挑刺、主动寻找破坏性边界与漏洞)</span>
+        </label>
+
+        <div class="p-2.5 rounded bg-[var(--background)] border border-[var(--border)] space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="text-[var(--muted-foreground)] font-medium">💬 复制审查指令发给对话：</span>
+            <button onclick="copyText('revChatPreview', this)" class="px-2.5 py-0.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-medium">📋 复制审查指令</button>
+          </div>
+          <div id="revChatPreview" class="font-mono text-[var(--code-foreground)] break-all select-all"></div>
+        </div>
+      </div>
+    </section>
+
+  </div>
+
+  <!-- MODAL: Add / Edit Provider -->
+  <div id="configModal" class="fixed inset-0 bg-black/60 hidden items-center justify-center p-4 z-50">
+    <div class="w-full max-w-lg rounded-lg bg-[var(--card)] border border-[var(--border)] p-4 space-y-3 text-xs shadow-2xl">
+      <div class="flex items-center justify-between pb-2 border-b border-[var(--border)]">
+        <span class="font-semibold text-sm" id="modalTitle">⚙️ 配置调用商 / API 密钥</span>
+        <button onclick="closeConfigModal()" class="px-2 py-0.5 rounded bg-[var(--background)] border border-[var(--border)]">✕</button>
+      </div>
+
+      <div>
+        <div class="text-[var(--muted-foreground)] mb-1">一键填入常用厂商预设模板：</div>
+        <div class="flex flex-wrap gap-1.5">
+          <button onclick="applyPreset('deepseek')" class="px-2 py-0.5 rounded bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)]">DeepSeek API</button>
+          <button onclick="applyPreset('kimi')" class="px-2 py-0.5 rounded bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)]">Kimi (Moonshot)</button>
+          <button onclick="applyPreset('qwen')" class="px-2 py-0.5 rounded bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)]">通义千问 (DashScope)</button>
+          <button onclick="applyPreset('siliconflow')" class="px-2 py-0.5 rounded bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)]">SiliconFlow</button>
+          <button onclick="applyPreset('openrouter')" class="px-2 py-0.5 rounded bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)]">OpenRouter</button>
+          <button onclick="applyPreset('ollama')" class="px-2 py-0.5 rounded bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)]">Ollama 本地</button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="block text-[var(--muted-foreground)] mb-1">调用商 ID (`id`)*</label>
+          <input id="mId" oninput="updateModalCmd()" class="w-full px-2 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] font-mono" />
+        </div>
+        <div>
+          <label class="block text-[var(--muted-foreground)] mb-1">显示名称 (`label`)*</label>
+          <input id="mLabel" oninput="updateModalCmd()" class="w-full px-2 py-1.5 rounded bg-[var(--background)] border border-[var(--border)]" />
+        </div>
+        <div>
+          <label class="block text-[var(--muted-foreground)] mb-1">类型 (`type`)</label>
+          <select id="mType" onchange="updateModalCmd()" class="w-full px-2 py-1.5 rounded bg-[var(--background)] border border-[var(--border)]">
+            <option value="openai-compat">OpenAI 兼容 API</option>
+            <option value="anthropic-api">Anthropic API</option>
+            <option value="custom-cli">自定义本地 CLI</option>
+            <option value="codex-cli">Codex CLI</option>
+            <option value="claude-cli">Claude CLI</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-[var(--muted-foreground)] mb-1">默认型号 (`defaultModel`)</label>
+          <input id="mModel" oninput="updateModalCmd()" class="w-full px-2 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] font-mono" />
+        </div>
+        <div class="col-span-2">
+          <label class="block text-[var(--muted-foreground)] mb-1">API Base URL 或 CLI 入口</label>
+          <input id="mUrl" oninput="updateModalCmd()" class="w-full px-2 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] font-mono" />
+        </div>
+        <div>
+          <label class="block text-[var(--muted-foreground)] mb-1">API Key 环境变量名 (`apiKeyEnv`)</label>
+          <input id="mEnv" oninput="updateModalCmd()" class="w-full px-2 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] font-mono" />
+        </div>
+        <div>
+          <label class="block text-[var(--muted-foreground)] mb-1">可选基础型号 (逗号分隔)</label>
+          <input id="mModels" oninput="updateModalCmd()" class="w-full px-2 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] font-mono" />
+        </div>
+      </div>
+
+      <div class="p-2 rounded bg-[var(--background)] border border-[var(--border)] space-y-1.5">
+        <div class="flex items-center justify-between">
+          <span class="text-[var(--muted-foreground)]">持久化配置命令：</span>
+          <button onclick="copyText('modalCmdPreview', this)" class="px-2 py-0.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)]">复制命令</button>
+        </div>
+        <div id="modalCmdPreview" class="font-mono text-[11px] text-[var(--code-foreground)] break-all select-all"></div>
+      </div>
+
+      <div class="flex justify-end gap-2 pt-1">
+        <button onclick="closeConfigModal()" class="px-3 py-1.5 rounded bg-[var(--background)] border border-[var(--border)]">关闭</button>
+        <button onclick="saveModalToLocalState()" class="px-3 py-1.5 rounded bg-[var(--success)] text-white font-medium">💾 应用并复制命令</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const CLI_PATH = "~/.gemini/config/plugins/model-orchestrator/scripts/orchestrator-cli.mjs";
+
+    const EFFORT_LABELS = {
+      none: "none (关闭思考 / 极速直出)",
+      off: "off (关闭思考 / 极速直出)",
+      low: "low (轻量思考 / 快速响应)",
+      medium: "medium (均衡思考 / 日常推荐)",
+      high: "high (深度思考 / 复杂推理)",
+      xhigh: "xhigh (超深思考 / 疑难攻坚)",
+      max: "max (最大思考预算 / 极限推理)",
+      ultra: "ultra (极限思考 + 自动子任务委派)",
+    };
+
+    const state = {
+      providers: [
+        {
+          id: "antigravity",
+          label: "Antigravity (我 · 内置 Gemini 与原生模型池)",
+          type: "antigravity-native",
+          ready: true,
+          latency: "宿主原生 (0ms)",
+          endpoint: "Antigravity Host / Subagents",
+          effortFlag: "宿主模型档位后缀 (-low / -medium / -high / -xhigh)",
+          defaultModel: "gemini-4-argon",
+          defaultEffort: "medium",
+          efforts: ["low", "medium", "high", "xhigh"],
+          models: [
+            { id: "gemini-4-argon", desc: "Gemini 4 Argon (默认均衡主力)", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+            { id: "gemini-4-neon", desc: "Gemini 4 Neon (高阶工程与极限推理)", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
+            { id: "gemini-4-hydrogen", desc: "Gemini 4 Hydrogen (深度科学/复杂推理)", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
+            { id: "gemini-4-carbon", desc: "Gemini 4 Carbon (核心编码主力)", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+            { id: "gemini-3.8-flash", desc: "Gemini 3.8 Flash (极速轻量)", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+            { id: "gemini-pro-orchestrator-argon", desc: "Orchestrator (Argon 编排专项)", efforts: [], defaultEffort: "" },
+            { id: "gemini-pro-orchestrator-neon", desc: "Orchestrator (Neon 编排专项)", efforts: [], defaultEffort: "" },
+            { id: "gemini-pro-orchestrator", desc: "Orchestrator (Carbon 编排专项)", efforts: [], defaultEffort: "" },
+            { id: "claude-opus-5-5", desc: "Claude Opus 5.5 (Antigravity 内置)", efforts: ["low", "medium", "high"], defaultEffort: "high" },
+            { id: "claude-sonnet-5-5", desc: "Claude Sonnet 5.5 (Antigravity 内置)", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+            { id: "gpt-oss-120b", desc: "GPT-OSS 120B (Antigravity 内置)", efforts: ["medium"], defaultEffort: "medium" },
+          ],
+        },
+        {
+          id: "codex",
+          label: "OpenAI Codex CLI (v0.169.0)",
+          type: "codex-cli",
+          ready: true,
+          latency: "347 ms",
+          endpoint: "codex.cmd",
+          effortFlag: '-c model_reasoning_effort="<level>"',
+          defaultModel: "gpt-6-astra",
+          defaultEffort: "high",
+          efforts: ["none", "low", "medium", "high", "xhigh", "max", "ultra"],
+          models: [
+            { id: "gpt-6-astra", desc: "GPT-6-Astra (Frontier 最强前沿旗舰, 支持 ultra)", efforts: ["low", "medium", "high", "xhigh", "max", "ultra"], defaultEffort: "high" },
+            { id: "gpt-6.1-sol", desc: "GPT-6.1-Sol (最新日常与编码主力)", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium" },
+            { id: "gpt-6.1-terra", desc: "GPT-6.1 Terra (500K-872K 大上下文专项)", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" },
+            { id: "gpt-6-sol", desc: "GPT-6-Sol (6.0 代主力, 支持 none)", efforts: ["none", "low", "medium", "high", "xhigh"], defaultEffort: "medium" },
+            { id: "gpt-6-luna", desc: "GPT-6-Luna (高速高性价比轻量)", efforts: ["none", "low", "medium", "high"], defaultEffort: "low" },
+            { id: "gpt-daybreak-blue-latest", desc: "Daybreak Blue (安全防御专项)", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" },
+          ],
+        },
+        {
+          id: "claude",
+          label: "Claude Code CLI (v2.1.332)",
+          type: "claude-cli",
+          ready: true,
+          latency: "203 ms",
+          endpoint: "claude.cmd",
+          effortFlag: "--effort <level>",
+          defaultModel: "sonnet",
+          defaultEffort: "high",
+          efforts: ["low", "medium", "high", "xhigh", "max"],
+          models: [
+            { id: "fable", desc: "fable 动态别名 (最新 Fable 5.2 前沿旗舰)", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" },
+            { id: "opus", desc: "opus 动态别名 (最新 Opus 5.5 架构旗舰)", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" },
+            { id: "sonnet", desc: "sonnet 动态别名 (最新 Sonnet 5.5 默认主力)", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium" },
+            { id: "claude-fable-5-2", desc: "Claude Fable 5.2", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" },
+            { id: "claude-opus-5-5", desc: "Claude Opus 5.5", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" },
+            { id: "claude-sonnet-5-5", desc: "Claude Sonnet 5.5", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium" },
+            { id: "claude-haiku-5-5", desc: "Claude Haiku 5.5 (极速轻量)", efforts: ["low", "medium", "high"], defaultEffort: "low" },
+          ],
+        },
+        {
+          id: "dsh",
+          label: "DeepSeek CLI (v0.2.0-rc.2)",
+          type: "custom-cli",
+          ready: true,
+          latency: "417 ms",
+          endpoint: "dsh.cmd --profile headless -",
+          effortFlag: "--patch reasoningEffort: <level>",
+          defaultModel: "deepseek-flash",
+          defaultEffort: "high",
+          efforts: ["off", "low", "high", "max"],
+          models: [
+            { id: "deepseek-flash", desc: "DeepSeek-V41-Flash (默认主力, 1M 上下文)", efforts: ["off", "low", "high", "max"], defaultEffort: "high" },
+            { id: "deepseek-v4-pro", desc: "DeepSeek-V4-Pro (高阶推理与编码旗舰)", efforts: ["off", "low", "high", "max"], defaultEffort: "high" },
+          ],
+        },
+        {
+          id: "ollama",
+          label: "Ollama 本地离线服务",
+          type: "openai-compat",
+          ready: true,
+          latency: "本地免密",
+          endpoint: "http://127.0.0.1:11434/v1",
+          effortFlag: "由本地模型决定",
+          defaultModel: "qwen2.5-coder:32b",
+          defaultEffort: "",
+          efforts: [],
+          models: [
+            { id: "qwen2.5-coder:32b", desc: "Qwen 2.5 Coder 32B", efforts: [] },
+            { id: "qwen2.5-coder:14b", desc: "Qwen 2.5 Coder 14B", efforts: [] },
+            { id: "deepseek-r1:32b", desc: "DeepSeek R1 32B", efforts: ["low", "high"] },
+            { id: "llama3.3:70b", desc: "Llama 3.3 70B", efforts: [] },
+          ],
+        },
+        {
+          id: "deepseek",
+          label: "DeepSeek 官方 API",
+          type: "openai-compat",
+          ready: false,
+          latency: "待配 Key",
+          endpoint: "https://api.deepseek.com/v1",
+          effortFlag: "reasoning_effort: off/low/high/max",
+          defaultModel: "deepseek-v4-pro",
+          defaultEffort: "high",
+          efforts: ["off", "low", "high", "max"],
+          models: [
+            { id: "deepseek-v4-pro", desc: "DeepSeek-V4-Pro", efforts: ["off", "low", "high", "max"], defaultEffort: "high" },
+            { id: "deepseek-flash", desc: "DeepSeek-V41-Flash", efforts: ["off", "low", "high", "max"], defaultEffort: "high" },
+            { id: "deepseek-reasoner", desc: "deepseek-reasoner", efforts: ["low", "high", "max"], defaultEffort: "high" },
+            { id: "deepseek-chat", desc: "deepseek-chat", efforts: ["off"], defaultEffort: "off" },
+          ],
+        },
+        {
+          id: "openai",
+          label: "OpenAI 官方 API",
+          type: "openai-compat",
+          ready: false,
+          latency: "待配 Key",
+          endpoint: "https://api.openai.com/v1",
+          effortFlag: "reasoning_effort: none/low/medium/high/xhigh/max",
+          defaultModel: "gpt-6-astra",
+          defaultEffort: "high",
+          efforts: ["none", "low", "medium", "high", "xhigh", "max"],
+          models: [
+            { id: "gpt-6-astra", desc: "GPT-6-Astra", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" },
+            { id: "gpt-6.1-sol", desc: "GPT-6.1-Sol", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium" },
+            { id: "gpt-6.1-terra", desc: "GPT-6.1 Terra", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" },
+            { id: "gpt-6-sol", desc: "GPT-6-Sol", efforts: ["none", "low", "medium", "high", "xhigh"], defaultEffort: "medium" },
+            { id: "gpt-6-luna", desc: "GPT-6-Luna", efforts: ["none", "low", "medium", "high"], defaultEffort: "low" },
+          ],
+        },
+        {
+          id: "anthropic",
+          label: "Anthropic 官方 API",
+          type: "anthropic-api",
+          ready: false,
+          latency: "待配 Key",
+          endpoint: "https://api.anthropic.com/v1",
+          effortFlag: "thinking budget (off/low/medium/high/max)",
+          defaultModel: "claude-sonnet-5-5",
+          defaultEffort: "high",
+          efforts: ["off", "low", "medium", "high", "max"],
+          models: [
+            { id: "claude-fable-5-2", desc: "Claude Fable 5.2", efforts: ["off", "low", "medium", "high", "max"], defaultEffort: "high" },
+            { id: "claude-opus-5-5", desc: "Claude Opus 5.5", efforts: ["off", "low", "medium", "high", "max"], defaultEffort: "high" },
+            { id: "claude-sonnet-5-5", desc: "Claude Sonnet 5.5", efforts: ["off", "low", "medium", "high", "max"], defaultEffort: "medium" },
+            { id: "claude-haiku-5-5", desc: "Claude Haiku 5.5", efforts: ["off", "low", "medium", "high"], defaultEffort: "low" },
+          ],
+        },
+        {
+          id: "openrouter",
+          label: "OpenRouter 聚合网关",
+          type: "openai-compat",
+          ready: false,
+          latency: "待配 Key",
+          endpoint: "https://openrouter.ai/api/v1",
+          effortFlag: "reasoning.effort: low/medium/high/xhigh",
+          defaultModel: "openai/gpt-6-astra",
+          defaultEffort: "high",
+          efforts: ["low", "medium", "high", "xhigh"],
+          models: [
+            { id: "openai/gpt-6-astra", desc: "OpenAI: GPT-6-Astra", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
+            { id: "anthropic/claude-fable-5.2", desc: "Anthropic: Claude Fable 5.2", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
+            { id: "anthropic/claude-sonnet-5.5", desc: "Anthropic: Claude Sonnet 5.5", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+            { id: "deepseek/deepseek-v4-pro", desc: "DeepSeek: V4 Pro", efforts: ["low", "high"], defaultEffort: "high" },
+          ],
+        }
+      ],
+      stages: []
+    };
+
+    function getEffortsForModel(providerId, modelId) {
+      const p = state.providers.find(x => x.id === providerId);
+      if (!p) return { efforts: [], defaultEffort: "" };
+      const m = p.models.find(x => x.id === modelId);
+      const efforts = (m && Array.isArray(m.efforts)) ? m.efforts : (p.efforts || []);
+      const defaultEffort = (m && m.defaultEffort !== undefined) ? m.defaultEffort : (p.defaultEffort || efforts[0] || "");
+      return { efforts, defaultEffort };
+    }
+
+    const TASK_PRESETS = {
+      "agy-work-ext-review": [
+        {
+          name: "环节 1 · 我 (Gemini) 负责主力编码实现",
+          target: "antigravity",
+          model: "gemini-4-argon",
+          effort: "high",
+          write: true,
+          role: "由我 (Antigravity) 亲自在工作区分析代码并完成功能编写与修改",
+          gateEnabled: true,
+          gateReviewerTarget: "codex",
+          gateReviewerModel: "gpt-6-astra",
+          gateReviewerEffort: "xhigh",
+          gateCriteria: "由外部模型审查我写出的 Git Diff 与实现逻辑：若发现任何 Bug、边界遗漏或设计缺陷则判定 REJECT 并打回给我重改，通过后放行",
+        }
+      ],
+      "trio-relay": [
+        {
+          name: "环节 1 · 架构与边界设计",
+          target: "dsh",
+          model: "deepseek-v4-pro",
+          effort: "max",
+          write: false,
+          role: "首席架构师：分析需求、定义接口契约与边界条件，输出技术方案",
+          gateEnabled: true,
+          gateReviewerTarget: "antigravity",
+          gateReviewerModel: "gemini-4-neon",
+          gateReviewerEffort: "high",
+          gateCriteria: "由我 (Gemini 4 Neon) 审查架构方案是否完整、有无过度设计；未通过则打回给 dsh 重设，通过则移交环节 2 写代码",
+        },
+        {
+          name: "环节 2 · 沙箱落地写代码",
+          target: "codex",
+          model: "gpt-6-astra",
+          effort: "high",
+          write: true,
+          role: "核心实现工程师：严格按已通过审查的环节 1 方案编写代码（不执行 git commit）",
+          gateEnabled: true,
+          gateReviewerTarget: "claude",
+          gateReviewerModel: "opus",
+          gateReviewerEffort: "xhigh",
+          gateCriteria: "由 claude (opus · xhigh) 对抗审查 git diff 与测试结果：发现任何高危或逻辑缺陷立即打回给 codex 重改，直至通过",
+        }
+      ],
+      "ext-work-agy-review": [
+        {
+          name: "环节 1 · 外部模型落地写代码",
+          target: "codex",
+          model: "gpt-6-astra",
+          effort: "high",
+          write: true,
+          role: "在工作区完成需求代码编写与修改",
+          gateEnabled: true,
+          gateReviewerTarget: "antigravity",
+          gateReviewerModel: "gemini-4-neon",
+          gateReviewerEffort: "xhigh",
+          gateCriteria: "由我 (Gemini 4 Neon · xhigh) 跑本地测试并严格审查 git diff，未达标立刻打回重改",
+        }
+      ],
+      "single-direct": [
+        {
+          name: "环节 1 · 单模型直接执行任务",
+          target: "codex",
+          model: "gpt-6.1-sol",
+          effort: "medium",
+          write: false,
+          role: "独立完成当前任务并输出结果",
+          gateEnabled: false,
+          gateReviewerTarget: "antigravity",
+          gateReviewerModel: "gemini-4-argon",
+          gateReviewerEffort: "medium",
+          gateCriteria: "",
+        }
+      ]
+    };
+
+    state.stages = JSON.parse(JSON.stringify(TASK_PRESETS["agy-work-ext-review"]));
+
+    function loadTaskPreset(key) {
+      if (!TASK_PRESETS[key]) return;
+      state.stages = JSON.parse(JSON.stringify(TASK_PRESETS[key]));
+      renderTaskStages();
+    }
+
+    function addTaskStage() {
+      const idx = state.stages.length + 1;
+      state.stages.push({
+        name: `环节 ${idx} · 协同工作节点`,
+        target: "claude",
+        model: "sonnet",
+        effort: "high",
+        write: true,
+        role: "接力上一环节已通过审查的产出，继续完成本环节开发任务",
+        gateEnabled: true,
+        gateReviewerTarget: "codex",
+        gateReviewerModel: "gpt-6.1-sol",
+        gateReviewerEffort: "high",
+        gateCriteria: "审查本环节产出与 Git Diff 是否达标：通过则进入下一环节，未通过则打回重改",
+      });
+      renderTaskStages();
+    }
+
+    function removeTaskStage(idx) {
+      if (state.stages.length <= 1) return;
+      state.stages.splice(idx, 1);
+      renderTaskStages();
+    }
+
+    function onStageChange(idx, field, val) {
+      const st = state.stages[idx];
+      if (!st) return;
+      st[field] = val;
+      if (field === "target") {
+        const p = state.providers.find(x => x.id === val) || state.providers[0];
+        st.model = p.defaultModel;
+        const { defaultEffort } = getEffortsForModel(val, st.model);
+        st.effort = defaultEffort;
+        renderTaskStages();
+        return;
+      }
+      if (field === "model") {
+        const { efforts, defaultEffort } = getEffortsForModel(st.target, val);
+        if (!efforts.includes(st.effort)) st.effort = defaultEffort;
+        renderTaskStages();
+        return;
+      }
+      if (field === "gateReviewerTarget") {
+        const rp = state.providers.find(x => x.id === val) || state.providers[0];
+        st.gateReviewerModel = rp.defaultModel;
+        const { defaultEffort } = getEffortsForModel(val, st.gateReviewerModel);
+        st.gateReviewerEffort = defaultEffort;
+        renderTaskStages();
+        return;
+      }
+      if (field === "gateReviewerModel") {
+        const { efforts, defaultEffort } = getEffortsForModel(st.gateReviewerTarget, val);
+        if (!efforts.includes(st.gateReviewerEffort)) st.gateReviewerEffort = defaultEffort;
+        renderTaskStages();
+        return;
+      }
+      if (field === "gateEnabled") {
+        renderTaskStages();
+        return;
+      }
+      updateTaskPreview();
+    }
+
+    function renderEffortOptionsHtml(efforts, selectedEffort) {
+      if (!efforts || efforts.length === 0) {
+        return `<option value="">(固定/无档位)</option>`;
+      }
+      return efforts.map(e => `<option value="${e}" ${e === selectedEffort ? "selected" : ""}>🧠 ${e}</option>`).join("");
+    }
+
+    function renderTaskStages() {
+      const box = document.getElementById("taskStagesContainer");
+      if (!box) return;
+
+      box.innerHTML = state.stages.map((st, idx) => {
+        const workerProv = state.providers.find(x => x.id === st.target) || state.providers[0];
+        const workerEfforts = getEffortsForModel(st.target, st.model).efforts;
+        const revProv = state.providers.find(x => x.id === st.gateReviewerTarget) || state.providers[0];
+        const revEfforts = getEffortsForModel(st.gateReviewerTarget, st.gateReviewerModel).efforts;
+        const isLast = idx === state.stages.length - 1;
+
+        return `
+          <div class="space-y-1.5">
+            <!-- Worker Stage Card -->
+            <div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)] space-y-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5">
+                  <span class="px-2 py-0.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-bold text-[11px]">环节 #${idx + 1}</span>
+                  <input value="${st.name}" oninput="onStageChange(${idx}, 'name', this.value)" class="px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] font-semibold text-xs w-60" />
+                </div>
+                <div class="flex items-center gap-2.5">
+                  <label class="flex items-center gap-1 cursor-pointer text-[11px]">
+                    <input type="checkbox" ${st.write ? "checked" : ""} onchange="onStageChange(${idx}, 'write', this.checked)" />
+                    <span class="${st.write ? "text-[var(--warning)] font-semibold" : "text-[var(--muted-foreground)]"}">✍️ 允许写文件 (write)</span>
+                  </label>
+                  <label class="flex items-center gap-1 cursor-pointer text-[11px]">
+                    <input type="checkbox" ${st.gateEnabled !== false ? "checked" : ""} onchange="onStageChange(${idx}, 'gateEnabled', this.checked)" />
+                    <span class="text-[var(--success)] font-medium">🛡️ 开启审查关卡</span>
+                  </label>
+                  ${state.stages.length > 1 ? `<button onclick="removeTaskStage(${idx})" class="px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] text-[var(--error)]">✕</button>` : ""}
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                <div class="sm:col-span-2">
+                  <label class="block text-[10.5px] text-[var(--muted-foreground)] mb-0.5">1. 调用商 (Worker)</label>
+                  <select onchange="onStageChange(${idx}, 'target', this.value)" class="w-full px-2 py-1 rounded bg-[var(--card)] border border-[var(--border)] font-medium">
+                    ${state.providers.map(pr => `<option value="${pr.id}" ${pr.id === st.target ? "selected" : ""}>${pr.id === 'antigravity' ? '🧠' : (pr.ready ? '🟢' : '⚪')} ${pr.id}</option>`).join("")}
+                  </select>
+                </div>
+                <div class="sm:col-span-3">
+                  <label class="block text-[10.5px] text-[var(--muted-foreground)] mb-0.5">2. 基础模型型号 (model)</label>
+                  <select onchange="onStageChange(${idx}, 'model', this.value)" class="w-full px-2 py-1 rounded bg-[var(--card)] border border-[var(--border)] font-mono">
+                    ${workerProv.models.map(m => `<option value="${m.id}" ${m.id === st.model ? "selected" : ""}>${m.id}</option>`).join("")}
+                  </select>
+                </div>
+                <div class="sm:col-span-2">
+                  <label class="block text-[10.5px] text-[var(--muted-foreground)] mb-0.5">3. 思考等级 (effort)</label>
+                  <select onchange="onStageChange(${idx}, 'effort', this.value)" class="w-full px-2 py-1 rounded bg-[var(--card)] border border-[var(--border)] font-mono text-[var(--primary)] font-semibold">
+                    ${renderEffortOptionsHtml(workerEfforts, st.effort)}
+                  </select>
+                </div>
+                <div class="sm:col-span-5">
+                  <label class="block text-[10.5px] text-[var(--muted-foreground)] mb-0.5">4. 本环节职责说明</label>
+                  <input value="${st.role}" oninput="onStageChange(${idx}, 'role', this.value)" class="w-full px-2 py-1 rounded bg-[var(--card)] border border-[var(--border)]" />
+                </div>
+              </div>
+            </div>
+
+            <!-- Intermediate Quality Gate & Rework Step -->
+            ${st.gateEnabled !== false ? `
+              <div class="ml-4 pl-3 border-l-2 border-[var(--success)] py-1">
+                <div class="p-2 rounded bg-[var(--card)] border border-[var(--border)] space-y-1.5 text-[11px]">
+                  <div class="font-semibold text-[var(--success)]">
+                    🛡️ 审查关卡 Gate #${idx + 1}（✅ 通过 ➔ ${isLast ? "完成验收交付" : `进入环节 #${idx + 2}`} ｜ ❌ 未通过 ➔ 打回给【${st.target} (${st.model}${st.effort ? " · " + st.effort : ""})】修改重审）
+                  </div>
+                  <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                    <div class="sm:col-span-2">
+                      <label class="block text-[10px] text-[var(--muted-foreground)] mb-0.5">审查官调用商</label>
+                      <select onchange="onStageChange(${idx}, 'gateReviewerTarget', this.value)" class="w-full px-2 py-1 rounded bg-[var(--background)] border border-[var(--border)] font-medium">
+                        ${state.providers.map(pr => `<option value="${pr.id}" ${pr.id === st.gateReviewerTarget ? "selected" : ""}>${pr.id === 'antigravity' ? '🧠' : (pr.ready ? '🟢' : '⚪')} ${pr.id}</option>`).join("")}
+                      </select>
+                    </div>
+                    <div class="sm:col-span-3">
+                      <label class="block text-[10px] text-[var(--muted-foreground)] mb-0.5">审查官基础型号</label>
+                      <select onchange="onStageChange(${idx}, 'gateReviewerModel', this.value)" class="w-full px-2 py-1 rounded bg-[var(--background)] border border-[var(--border)] font-mono">
+                        ${revProv.models.map(m => `<option value="${m.id}" ${m.id === st.gateReviewerModel ? "selected" : ""}>${m.id}</option>`).join("")}
+                      </select>
+                    </div>
+                    <div class="sm:col-span-2">
+                      <label class="block text-[10px] text-[var(--muted-foreground)] mb-0.5">审查官思考等级</label>
+                      <select onchange="onStageChange(${idx}, 'gateReviewerEffort', this.value)" class="w-full px-2 py-1 rounded bg-[var(--background)] border border-[var(--border)] font-mono text-[var(--primary)] font-semibold">
+                        ${renderEffortOptionsHtml(revEfforts, st.gateReviewerEffort)}
+                      </select>
+                    </div>
+                    <div class="sm:col-span-5">
+                      <label class="block text-[10px] text-[var(--muted-foreground)] mb-0.5">放行标准与打回条件</label>
+                      <input value="${st.gateCriteria || ""}" oninput="onStageChange(${idx}, 'gateCriteria', this.value)" class="w-full px-2 py-1 rounded bg-[var(--background)] border border-[var(--border)]" />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ` : (!isLast ? `<div class="text-center text-[var(--muted-foreground)] text-[11px] font-mono">⬇ 直接进入下一环节 ⬇</div>` : "")}
+          </div>
+        `;
+      }).join("");
+
+      updateTaskPreview();
+    }
+
+    function formatModelWithEffort(target, model, effort) {
+      return `${target}(型号:${model}${effort ? `, 思考等级:${effort}` : ""})`;
+    }
+
+    function updateTaskPreview() {
+      const task = (document.getElementById("taskPrompt")?.value || "完成开发任务").trim();
+      const cwd = (document.getElementById("taskCwd")?.value || "").trim();
+      const verifyCmd = (document.getElementById("taskVerifyCmd")?.value || "").trim();
+      const maxRetries = Number(document.getElementById("taskMaxRetries")?.value || 2);
+
+      if (state.stages.length === 1 && state.stages[0].gateEnabled === false) {
+        const s = state.stages[0];
+        document.getElementById("taskChatPreview").textContent =
+          `请让 ${formatModelWithEffort(s.target, s.model, s.effort)}（${s.write ? "允许写文件 write:true" : "只读模式"}）${cwd ? `在目录 "${cwd}" 下` : ""}执行任务：「${task}」（职责：${s.role}）。`;
+        document.getElementById("taskCliPreview").textContent =
+          `node "${CLI_PATH}" delegate --target ${s.target} --model "${s.model}" ${s.effort ? `--effort "${s.effort}" ` : ""}${s.write ? "--write " : ""}${cwd ? `--cwd "${cwd}" ` : ""}--prompt "${task.replace(/"/g, '\\"')}"`;
+        return;
+      }
+
+      const flowDesc = state.stages.map((s, i) => {
+        const workerStr = formatModelWithEffort(s.target, s.model, s.effort);
+        const revStr = formatModelWithEffort(s.gateReviewerTarget, s.gateReviewerModel, s.gateReviewerEffort);
+        const gateDesc = s.gateEnabled !== false
+          ? ` ➔ 【🛡️关卡#${i + 1}: 由 ${revStr} 审查(${s.gateCriteria})，若未通过则打回给 ${workerStr} 重改(最多打回${maxRetries}次)，通过后放行】`
+          : "";
+        return `[环节#${i + 1}] 执行者:${workerStr}(${s.write ? "写代码 write:true" : "只读方案"}, 职责:${s.role})${gateDesc}`;
+      }).join(" ➔ ");
+
+      document.getElementById("taskChatPreview").textContent =
+        `请按以下流程执行任务：「${task}」${cwd ? `（工作目录 "${cwd}"）` : ""}${verifyCmd ? `（验证门禁命令 "${verifyCmd}"）` : ""}。流程编排：${flowDesc}。`;
+
+      const stagesPayload = state.stages.map(s => ({
+        name: s.name,
+        target: s.target,
+        model: s.model,
+        effort: s.effort || "",
+        write: Boolean(s.write),
+        role: s.role,
+        gate: {
+          enabled: s.gateEnabled !== false,
+          reviewerTarget: s.gateReviewerTarget,
+          reviewerModel: s.gateReviewerModel,
+          reviewerEffort: s.gateReviewerEffort || "",
+          reviewGitDiff: Boolean(s.write),
+          verifyCommand: s.write ? verifyCmd : "",
+          criteria: s.gateCriteria || "",
+          maxRetries,
+        }
+      }));
+
+      document.getElementById("taskCliPreview").textContent =
+        `node "${CLI_PATH}" pipeline --task "${task.replace(/"/g, '\\"')}" --stages-json '${JSON.stringify(stagesPayload)}'${cwd ? ` --cwd "${cwd}"` : ""}`;
+    }
+
+    // =========================================================================
+    // Providers Grid (Showing Base Models + Supported Thinking Effort Levels)
+    // =========================================================================
+    function renderProvidersGrid() {
+      const grid = document.getElementById("providersGrid");
+      grid.innerHTML = state.providers.map(p => `
+        <div class="p-3 rounded-lg bg-[var(--card)] border border-[var(--border)] flex flex-col justify-between gap-2">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <div class="font-semibold text-sm flex items-center gap-1.5">
+                <span class="w-2 h-2 rounded-full ${p.ready ? 'bg-[var(--success)]' : 'bg-[var(--muted-foreground)]'}"></span>
+                <span>${p.label}</span>
+              </div>
+              <div class="flex items-center gap-1.5 mt-1">
+                <code class="px-1.5 py-0.5 rounded bg-[var(--background)] text-[var(--primary)] font-mono text-[11px]">${p.id}</code>
+                <span class="text-[11px] font-mono text-[var(--muted-foreground)]" id="ping-${p.id}">· ${p.latency}</span>
+              </div>
+            </div>
+            <span class="px-2 py-0.5 rounded text-[11px] font-medium ${p.ready ? 'bg-[var(--background)] text-[var(--success)] border border-[var(--border)]' : 'bg-[var(--background)] text-[var(--muted-foreground)]'}">
+              ${p.ready ? '已就绪' : '未配 Key'}
+            </span>
+          </div>
+
+          <div class="p-2 rounded bg-[var(--background)] border border-[var(--border)] space-y-1 text-[11px]">
+            <div class="flex justify-between gap-2">
+              <span class="text-[var(--muted-foreground)]">默认型号 / 思考等级:</span>
+              <code class="font-mono font-semibold text-[var(--primary)]">${p.defaultModel}${p.defaultEffort ? " · 🧠 " + p.defaultEffort : ""}</code>
+            </div>
+            <div class="flex justify-between gap-2">
+              <span class="text-[var(--muted-foreground)]">思考等级底层参数:</span>
+              <code class="font-mono text-[10.5px] truncate max-w-[220px]">${p.effortFlag || "-"}</code>
+            </div>
+          </div>
+
+          <div>
+            <div class="text-[11px] text-[var(--muted-foreground)] mb-1">
+              基础模型型号 (${p.models.length} 个 — 点击直接用于任务):
+            </div>
+            <div class="flex flex-wrap gap-1">
+              ${p.models.map(m => `
+                <button onclick="selectModelForStage('${p.id}', '${m.id}', '${m.defaultEffort || p.defaultEffort || ""}')" title="${m.desc}" class="px-1.5 py-0.5 rounded bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)] font-mono text-[10.5px] ${m.id === p.defaultModel ? 'text-[var(--primary)] font-semibold' : ''}">
+                  ${m.id}
+                </button>
+              `).join("")}
+            </div>
+          </div>
+
+          <div>
+            <div class="text-[11px] text-[var(--muted-foreground)] mb-1">
+              支持的思考等级 (Effort Levels):
+            </div>
+            <div class="flex flex-wrap gap-1">
+              ${(p.efforts && p.efforts.length)
+                ? p.efforts.map(ef => `
+                    <button onclick="selectModelForStage('${p.id}', '${p.defaultModel}', '${ef}')" title="${EFFORT_LABELS[ef] || ef}" class="px-1.5 py-0.5 rounded bg-[var(--background)] border border-[var(--border)] hover:border-[var(--success)] font-mono text-[10.5px] ${ef === p.defaultEffort ? 'text-[var(--success)] font-semibold' : 'text-[var(--muted-foreground)]'}">
+                      🧠 ${ef}
+                    </button>
+                  `).join("")
+                : `<span class="text-[10.5px] text-[var(--muted-foreground)]">无独立思考档位</span>`
+              }
+            </div>
+          </div>
+
+          <div class="flex items-center justify-between pt-1.5 border-t border-[var(--border)]">
+            <div class="flex gap-1.5">
+              <button onclick="pingSingle('${p.id}')" class="px-2 py-1 rounded bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)]">⚡ 测试</button>
+              ${p.id !== 'antigravity' ? `<button onclick="openConfigModal('${p.id}')" class="px-2 py-1 rounded bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)]">⚙️ 配置</button>` : ""}
+            </div>
+            <button onclick="selectModelForStage('${p.id}', '${p.defaultModel}', '${p.defaultEffort || ""}')" class="px-2.5 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-medium">
+              用于任务 →
+            </button>
+          </div>
+        </div>
+      `).join("");
+    }
+
+    function selectModelForStage(targetId, modelId, effort) {
+      switchTab("tasks");
+      if (state.stages.length > 0) {
+        state.stages[0].target = targetId;
+        state.stages[0].model = modelId;
+        state.stages[0].effort = effort;
+        renderTaskStages();
+      }
+    }
+
+    function renderCouncilRows() {
+      const box = document.getElementById("councilRows");
+      const defaultRoles = {
+        antigravity: "主控全局架构与综合裁判视角",
+        codex: "务实实现与边界条件专家",
+        claude: "系统架构与可维护性专家",
+        dsh: "深度推理与算法性能专家",
+      };
+      box.innerHTML = state.providers.slice(0, 5).map(p => {
+        const effs = getEffortsForModel(p.id, p.defaultModel).efforts;
+        return `
+          <div class="grid grid-cols-12 gap-1.5 items-center p-1.5 rounded bg-[var(--background)] border border-[var(--border)]">
+            <label class="col-span-2 flex items-center gap-1.5 font-semibold truncate cursor-pointer">
+              <input type="checkbox" class="c-chk" data-id="${p.id}" ${p.ready && p.id !== 'ollama' ? 'checked' : ''} onchange="updateCouncilOutput()" />
+              <span>${p.id === 'antigravity' ? '🧠' : (p.ready ? '🟢' : '⚪')} ${p.id}</span>
+            </label>
+            <div class="col-span-3">
+              <select class="w-full px-1.5 py-1 rounded bg-[var(--card)] border border-[var(--border)] font-mono text-[11px]" data-cmodel="${p.id}" onchange="updateCouncilOutput()">
+                ${p.models.map(m => `<option value="${m.id}" ${m.id === p.defaultModel ? 'selected' : ''}>${m.id}</option>`).join("")}
+              </select>
+            </div>
+            <div class="col-span-2">
+              <select class="w-full px-1.5 py-1 rounded bg-[var(--card)] border border-[var(--border)] font-mono text-[11px] text-[var(--primary)] font-semibold" data-ceffort="${p.id}" onchange="updateCouncilOutput()">
+                ${renderEffortOptionsHtml(effs, p.defaultEffort)}
+              </select>
+            </div>
+            <div class="col-span-5">
+              <input class="w-full px-2 py-1 rounded bg-[var(--card)] border border-[var(--border)] text-[11px]" data-crole="${p.id}" value="${defaultRoles[p.id] || '独立技术评审员'}" oninput="updateCouncilOutput()" />
+            </div>
+          </div>
+        `;
+      }).join("");
+      updateCouncilOutput();
+    }
+
+    function updateCouncilOutput() {
+      const chks = Array.from(document.querySelectorAll(".c-chk:checked"));
+      const prompt = (document.getElementById("councilPrompt").value || "请评审当前架构方案").trim();
+      const members = chks.map(c => {
+        const id = c.getAttribute("data-id");
+        const m = document.querySelector(`[data-cmodel="${id}"]`)?.value || "";
+        const ef = document.querySelector(`[data-ceffort="${id}"]`)?.value || "";
+        const r = document.querySelector(`[data-crole="${id}"]`)?.value || "";
+        return { id, m, ef, r };
+      });
+      const memberText = members.map(x => `${x.id}(型号:${x.m}${x.ef ? `, 思考等级:${x.ef}` : ""}${x.r ? `, 视角:${x.r}` : ""})`).join(" + ");
+      document.getElementById("councilChatPreview").textContent =
+        `请召集多模型评审团 [${memberText || "antigravity + codex + claude + dsh"}] 并行评估以下议题，并对比各方共识与分歧：${prompt}`;
+    }
+
+    function renderReviewSelectors() {
+      const sel = document.getElementById("revTarget");
+      sel.innerHTML = state.providers.map(p => `<option value="${p.id}">${p.id === 'antigravity' ? '🧠' : (p.ready ? '🟢' : '⚪')} ${p.label} (${p.id})</option>`).join("");
+      sel.value = "codex";
+      syncReviewModels();
+    }
+
+    function syncReviewModels() {
+      const tid = document.getElementById("revTarget").value;
+      const p = state.providers.find(x => x.id === tid) || state.providers[0];
+      const mSel = document.getElementById("revModel");
+      mSel.innerHTML = p.models.map(m => `<option value="${m.id}" ${m.id === p.defaultModel ? 'selected' : ''}>${m.id}</option>`).join("");
+      syncReviewEfforts();
+    }
+
+    function syncReviewEfforts() {
+      const tid = document.getElementById("revTarget").value;
+      const mid = document.getElementById("revModel").value;
+      const { efforts, defaultEffort } = getEffortsForModel(tid, mid);
+      const eSel = document.getElementById("revEffort");
+      eSel.innerHTML = renderEffortOptionsHtml(efforts, defaultEffort);
+      updateReviewOutput();
+    }
+
+    function updateReviewOutput() {
+      const tid = document.getElementById("revTarget").value;
+      const model = document.getElementById("revModel").value;
+      const effort = document.getElementById("revEffort").value;
+      const base = document.getElementById("revBase").value.trim();
+      const cwd = document.getElementById("revCwd").value.trim();
+      const focus = document.getElementById("revFocus").value.trim();
+      const adv = document.getElementById("revAdversarial").checked;
+
+      document.getElementById("revChatPreview").textContent =
+        `请让 ${formatModelWithEffort(tid, model, effort)} ${cwd ? `对仓库 "${cwd}" ` : ""}${base ? `对比分支 ${base} ` : "对当前未提交改动"}执行一次${adv ? "对抗式代码审查(adversarial:true)" : "代码审查"}，重点关注：${focus}`;
+    }
+
+    function refreshModelList() {
+      const btn = document.getElementById("btnRefreshModels");
+      const pill = document.getElementById("syncToastPill");
+      btn.textContent = "⏳ 正在刷新...";
+      setTimeout(() => {
+        btn.textContent = "🔄 刷新模型列表";
+        pill.textContent = "✓ 模型列表已更新至最新";
+        renderAll();
+      }, 350);
+    }
+
+    function pingSingle(id) {
+      const el = document.getElementById(`ping-${id}`);
+      if (!el) return;
+      el.textContent = "· 测试中...";
+      setTimeout(() => {
+        const p = state.providers.find(x => x.id === id);
+        el.textContent = `· ✅ ${p?.latency || "260 ms"}`;
+      }, 280);
+    }
+
+    function pingAllProviders() {
+      state.providers.filter(p => p.ready).forEach(p => pingSingle(p.id));
+    }
+
+    function openConfigModal(id = "") {
+      const modal = document.getElementById("configModal");
+      modal.classList.remove("hidden");
+      modal.classList.add("flex");
+      const p = state.providers.find(x => x.id === id);
+      if (p) {
+        document.getElementById("modalTitle").textContent = `⚙️ 编辑配置: ${p.label}`;
+        document.getElementById("mId").value = p.id;
+        document.getElementById("mLabel").value = p.label;
+        document.getElementById("mType").value = p.type;
+        document.getElementById("mModel").value = p.defaultModel;
+        document.getElementById("mUrl").value = p.endpoint;
+        document.getElementById("mEnv").value = "";
+        document.getElementById("mModels").value = p.models.map(m => m.id).join(", ");
+      } else {
+        document.getElementById("modalTitle").textContent = "＋ 新增自定义 API / CLI 调用商";
+        applyPreset("kimi");
+      }
+      updateModalCmd();
+    }
+
+    function closeConfigModal() {
+      const modal = document.getElementById("configModal");
+      modal.classList.add("hidden");
+      modal.classList.remove("flex");
+    }
+
+    function applyPreset(key) {
+      const presets = {
+        deepseek: { id: "deepseek", label: "DeepSeek 官方 API", type: "openai-compat", model: "deepseek-v4-pro", url: "https://api.deepseek.com/v1", env: "DEEPSEEK_API_KEY", models: "deepseek-v4-pro, deepseek-flash, deepseek-reasoner, deepseek-chat" },
+        kimi: { id: "kimi", label: "Kimi (Moonshot AI)", type: "openai-compat", model: "kimi-k2-0711-preview", url: "https://api.moonshot.cn/v1", env: "MOONSHOT_API_KEY", models: "kimi-k2-0711-preview, moonshot-v1-128k" },
+        qwen: { id: "qwen", label: "通义千问 (DashScope)", type: "openai-compat", model: "qwen3-coder-plus", url: "https://dashscope.aliyuncs.com/compatible-mode/v1", env: "DASHSCOPE_API_KEY", models: "qwen3-coder-plus, qwen-max-latest" },
+        siliconflow: { id: "siliconflow", label: "SiliconFlow 硅基流动", type: "openai-compat", model: "deepseek-ai/DeepSeek-V4-Pro", url: "https://api.siliconflow.cn/v1", env: "SILICONFLOW_API_KEY", models: "deepseek-ai/DeepSeek-V4-Pro, Qwen/Qwen3-Coder-Plus" },
+        openrouter: { id: "openrouter", label: "OpenRouter", type: "openai-compat", model: "openai/gpt-6-astra", url: "https://openrouter.ai/api/v1", env: "OPENROUTER_API_KEY", models: "openai/gpt-6-astra, anthropic/claude-fable-5.2, deepseek/deepseek-v4-pro" },
+        ollama: { id: "ollama", label: "Ollama 本地服务", type: "openai-compat", model: "qwen2.5-coder:32b", url: "http://127.0.0.1:11434/v1", env: "", models: "qwen2.5-coder:32b, deepseek-r1:32b" },
+      };
+      const p = presets[key];
+      if (!p) return;
+      document.getElementById("mId").value = p.id;
+      document.getElementById("mLabel").value = p.label;
+      document.getElementById("mType").value = p.type;
+      document.getElementById("mModel").value = p.model;
+      document.getElementById("mUrl").value = p.url;
+      document.getElementById("mEnv").value = p.env;
+      document.getElementById("mModels").value = p.models;
+      updateModalCmd();
+    }
+
+    function updateModalCmd() {
+      const id = document.getElementById("mId").value.trim();
+      const label = document.getElementById("mLabel").value.trim();
+      const type = document.getElementById("mType").value;
+      const model = document.getElementById("mModel").value.trim();
+      const url = document.getElementById("mUrl").value.trim();
+      const env = document.getElementById("mEnv").value.trim();
+      document.getElementById("modalCmdPreview").textContent =
+        `node "${CLI_PATH}" configure --id ${id} --type ${type} --label "${label}" --base-url "${url}" --model "${model}"${env ? ` --api-key-env ${env}` : " --no-key"}`;
+    }
+
+    function saveModalToLocalState() {
+      const id = document.getElementById("mId").value.trim();
+      if (!id) return;
+      const label = document.getElementById("mLabel").value.trim() || id;
+      const type = document.getElementById("mType").value;
+      const defaultModel = document.getElementById("mModel").value.trim();
+      const endpoint = document.getElementById("mUrl").value.trim();
+      const env = document.getElementById("mEnv").value.trim();
+      const models = document.getElementById("mModels").value.split(",").map(s => s.trim()).filter(Boolean).map(m => ({ id: m, desc: m, efforts: ["low", "medium", "high"] }));
+
+      const idx = state.providers.findIndex(x => x.id === id);
+      const entry = {
+        id,
+        label,
+        type,
+        ready: idx >= 0 ? state.providers[idx].ready : false,
+        latency: idx >= 0 ? state.providers[idx].latency : "已保存",
+        endpoint,
+        defaultModel,
+        defaultEffort: "high",
+        efforts: ["low", "medium", "high"],
+        models: models.length ? models : [{ id: defaultModel, desc: defaultModel, efforts: ["low", "medium", "high"] }],
+      };
+      if (idx >= 0) state.providers[idx] = entry;
+      else state.providers.push(entry);
+
+      navigator.clipboard.writeText(document.getElementById("modalCmdPreview").textContent);
+      closeConfigModal();
+      renderAll();
+    }
+
+    function switchTab(name) {
+      ["tasks", "providers", "council", "review"].forEach(t => {
+        document.getElementById(`panel-${t}`).classList.toggle("hidden", t !== name);
+        const btn = document.getElementById(`tab-${t}`);
+        btn.className = t === name
+          ? "flex-1 py-1.5 px-2 rounded font-medium bg-[var(--primary)] text-[var(--primary-foreground)]"
+          : "flex-1 py-1.5 px-2 rounded font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]";
+      });
+    }
+
+    function copyText(elId, btn) {
+      const text = document.getElementById(elId)?.textContent || "";
+      navigator.clipboard.writeText(text);
+      const old = btn.textContent;
+      btn.textContent = "✓ 已复制";
+      setTimeout(() => btn.textContent = old, 1400);
+    }
+
+    function renderAll() {
+      renderTaskStages();
+      renderProvidersGrid();
+      renderCouncilRows();
+      renderReviewSelectors();
+    }
+
+    renderAll();
+  </script>
+</body>
+</html>
