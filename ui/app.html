@@ -969,16 +969,163 @@
         `请让 ${formatModelWithEffort(tid, model, effort)} ${cwd ? `对仓库 "${cwd}" ` : ""}${base ? `对比分支 ${base} ` : "对当前未提交改动"}执行一次${adv ? "对抗式代码审查(adversarial:true)" : "代码审查"}，重点关注：${focus}`;
     }
 
-    function refreshModelList() {
-      const btn = document.getElementById("btnRefreshModels");
-      const pill = document.getElementById("syncToastPill");
-      btn.textContent = "⏳ 正在刷新...";
-      setTimeout(() => {
-        btn.textContent = "🔄 刷新模型列表";
-        pill.textContent = "✓ 模型列表已更新至最新";
-        renderAll();
-      }, 350);
+    /**
+ * Drop-in replacement for refreshModelList() in ui/app.html.
+ * Connects to the MCP Server's `refresh_models` tool via Antigravity MCP App
+ * JSON-RPC 2.0 postMessage bridge (or window.mcp.callTool), merges the returned
+ * active models into `state.providers`, and gracefully falls back with a
+ * copyable CLI command when opened outside an MCP App host.
+ */
+
+let __moRpcSeq = 1;
+
+function callMcpToolBridge(toolName, args = {}, timeoutMs = 15000) {
+  // 1. Direct host bridge if exposed
+  if (window.mcp && typeof window.mcp.callTool === "function") {
+    return window.mcp.callTool(toolName, args);
+  }
+
+  // 2. Standard MCP App iframe JSON-RPC 2.0 over window.parent.postMessage
+  if (!window.parent || window.parent === window) {
+    return Promise.reject(new Error("STANDALONE_MODE"));
+  }
+
+  return new Promise((resolve, reject) => {
+    const id = `mo-ui-${Date.now()}-${__moRpcSeq++}`;
+    const timer = setTimeout(() => {
+      window.removeEventListener("message", onMessage);
+      reject(new Error("MCP_BRIDGE_TIMEOUT"));
+    }, timeoutMs);
+
+    function onMessage(event) {
+      const msg = event?.data;
+      if (!msg || typeof msg !== "object" || msg.id !== id) return;
+      clearTimeout(timer);
+      window.removeEventListener("message", onMessage);
+
+      if (msg.error) {
+        reject(new Error(msg.error.message || "MCP tool error"));
+        return;
+      }
+      resolve(msg.result);
     }
+
+    window.addEventListener("message", onMessage);
+    window.parent.postMessage(
+      {
+        jsonrpc: "2.0",
+        id,
+        method: "tools/call",
+        params: { name: toolName, arguments: args },
+      },
+      "*"
+    );
+  });
+}
+
+function parseMcpToolPayload(result) {
+  if (!result) return null;
+  if (result.structuredContent && typeof result.structuredContent === "object") {
+    return result.structuredContent;
+  }
+  const textBlock = Array.isArray(result.content)
+    ? result.content.find((c) => c && c.type === "text" && typeof c.text === "string")
+    : null;
+  if (textBlock) {
+    try {
+      return JSON.parse(textBlock.text);
+    } catch {
+      return null;
+    }
+  }
+  return typeof result === "object" ? result : null;
+}
+
+function applyRefreshedTargetsToState(payload) {
+  if (!payload || typeof state === "undefined") return 0;
+  const targets = Array.isArray(payload.targets) ? payload.targets : [];
+  const report = Array.isArray(payload.report) ? payload.report : [];
+  const reportById = new Map(report.map((r) => [r.target, r]));
+
+  let updatedCount = 0;
+
+  if (Array.isArray(state.providers)) {
+    for (const p of state.providers) {
+      const targetInfo = targets.find((t) => t.id === p.id);
+      const rep = reportById.get(p.id);
+      if (targetInfo && Array.isArray(targetInfo.models) && targetInfo.models.length > 0) {
+        p.models = targetInfo.models;
+        if (targetInfo.defaultModel) p.defaultModel = targetInfo.defaultModel;
+        if (typeof targetInfo.available === "boolean") p.available = targetInfo.available;
+        updatedCount++;
+      } else if (rep && Array.isArray(rep.activeModels) && rep.activeModels.length > 0) {
+        p.models = rep.activeModels.map((id) => ({ id, name: id }));
+        if (rep.defaultModel) p.defaultModel = rep.defaultModel;
+        updatedCount++;
+      }
+    }
+  } else if (state.providers && typeof state.providers === "object") {
+    for (const [id, p] of Object.entries(state.providers)) {
+      const targetInfo = targets.find((t) => t.id === id);
+      const rep = reportById.get(id);
+      if (targetInfo && Array.isArray(targetInfo.models) && targetInfo.models.length > 0) {
+        p.models = targetInfo.models;
+        if (targetInfo.defaultModel) p.defaultModel = targetInfo.defaultModel;
+        if (typeof targetInfo.available === "boolean") p.available = targetInfo.available;
+        updatedCount++;
+      } else if (rep && Array.isArray(rep.activeModels) && rep.activeModels.length > 0) {
+        p.models = rep.activeModels.map((mId) => ({ id: mId, name: mId }));
+        if (rep.defaultModel) p.defaultModel = rep.defaultModel;
+        updatedCount++;
+      }
+    }
+  }
+  return updatedCount;
+}
+
+async function refreshModelList(target = "") {
+  const btn = document.getElementById("btnRefreshModels");
+  const pill = document.getElementById("syncToastPill");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ 正在扫描最新模型...";
+  }
+  if (pill) {
+    pill.textContent = "正在调用 MCP refresh_models 扫描本地 CLI 与接口...";
+  }
+
+  try {
+    const rawResult = await callMcpToolBridge("refresh_models", target ? { target } : {});
+    const payload = parseMcpToolPayload(rawResult);
+    if (!payload || payload.ok === false) {
+      throw new Error(payload?.error || "refresh_models 返回异常结果");
+    }
+
+    const updatedProviders = applyRefreshedTargetsToState(payload);
+    const added = payload.summary?.newlyAddedModels ?? 0;
+    const pruned = payload.summary?.retiredOrPrunedCount ?? 0;
+
+    if (typeof renderAll === "function") renderAll();
+    if (pill) {
+      pill.textContent = `✓ 已同步 ${updatedProviders} 个目标（新增 ${added} / 清理下架 ${pruned}）`;
+    }
+  } catch (err) {
+    const isStandalone = err && (err.message === "STANDALONE_MODE" || err.message === "MCP_BRIDGE_TIMEOUT");
+    if (pill) {
+      pill.textContent = isStandalone
+        ? "⚠ 当前为独立预览模式，请在终端运行：node scripts/orchestrator-cli.mjs refresh-models"
+        : `⚠ 刷新失败：${err.message || err}`;
+    }
+    if (isStandalone && navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText("node scripts/orchestrator-cli.mjs refresh-models").catch(() => {});
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "🔄 刷新模型列表";
+    }
+  }
+}
 
     function pingSingle(id) {
       const el = document.getElementById(`ping-${id}`);
