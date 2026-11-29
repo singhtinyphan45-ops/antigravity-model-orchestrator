@@ -583,6 +583,7 @@ export async function runCodeReview(dataDir, opts) {
   const {
     target,
     model = "",
+    effort = "",
     cwd = process.cwd(),
     base = "",
     files = [],
@@ -608,6 +609,7 @@ export async function runCodeReview(dataDir, opts) {
     return executeTarget(dataDir, {
       target,
       model,
+      effort,
       cwd,
       base,
       mode: "review",
@@ -653,6 +655,7 @@ export async function runCodeReview(dataDir, opts) {
   return executeTarget(dataDir, {
     target,
     model,
+    effort,
     cwd,
     mode: "review",
     write: false,
@@ -673,12 +676,14 @@ export async function runCouncil(dataDir, opts) {
     targets.map(async (entry) => {
       const target = typeof entry === "string" ? entry : entry.target;
       const model = typeof entry === "string" ? "" : entry.model || "";
+      const effort = typeof entry === "string" ? "" : entry.effort || "";
       const rolePrompt = typeof entry === "string" ? "" : entry.role || "";
       const mergedSystem = [systemPrompt, rolePrompt ? `Role perspective: ${rolePrompt}` : ""].filter(Boolean).join("\n\n");
       const r = await executeTarget(dataDir, {
         action: "council_member",
         target,
         model,
+        effort,
         prompt,
         systemPrompt: mergedSystem,
         cwd,
@@ -686,7 +691,7 @@ export async function runCouncil(dataDir, opts) {
         timeoutMs,
         recordHistory: false,
       });
-      return { ...r, role: rolePrompt };
+      return { ...r, effort, role: rolePrompt };
     })
   );
 
@@ -924,6 +929,7 @@ export async function runPipeline(dataDir, opts) {
       action: "council_member",
       target: gate.reviewerTarget,
       model: gate.reviewerModel || "",
+      effort: gate.reviewerEffort || "",
       prompt: gatePrompt,
       systemPrompt:
         "You are a strict intermediate Quality Gatekeeper in a multi-model engineering pipeline. Start your response with either 'VERDICT: APPROVE' or 'VERDICT: REJECT'.",
@@ -991,6 +997,7 @@ export async function runPipeline(dataDir, opts) {
             action: "council_member",
             target: stage.target,
             model: stage.model || "",
+            effort: stage.effort || "",
             prompt: composedPrompt,
             systemPrompt: stage.role || "",
             cwd,
@@ -1085,6 +1092,7 @@ export async function runPipeline(dataDir, opts) {
           action: "council_member",
           target: current.target,
           model: current.model || "",
+          effort: current.effort || "",
           prompt: composedPrompt,
           systemPrompt: current.role || "",
           cwd,
