@@ -224,12 +224,36 @@ async function runClaudeCli(spec, opts) {
 }
 
 async function runCustomCli(spec, opts) {
-  const { prompt, systemPrompt = "", model = "", effort = "", cwd, timeoutMs } = opts;
+  const { prompt, systemPrompt = "", model = "", effort = "", cwd, write = false, timeoutMs } = opts;
   const bin = spec.binary || spec.id;
   const rawArgs = Array.isArray(spec.args) ? spec.args : [];
   const fullPrompt = systemPrompt ? `${systemPrompt}\n\n${prompt}` : prompt;
   const chosenModel = model || spec.defaultModel || spec.id;
   const chosenEffort = effort || spec.defaultEffort || "";
+
+  // Dedicated native flag adapter for Tencent CodeBuddy CLI (supports -p, --model, --effort, --permission-mode)
+  if (spec.id === "codebuddy" || /(?:^|[\\/])(?:codebuddy|cbc)(?:\.cmd|\.exe)?$/i.test(bin)) {
+    const cbArgs = ["-p", "--output-format", "text"];
+    if (chosenModel && chosenModel !== "codebuddy") cbArgs.push("--model", chosenModel);
+    if (chosenEffort) cbArgs.push("--effort", chosenEffort);
+    if (systemPrompt) cbArgs.push("--append-system-prompt", systemPrompt);
+    cbArgs.push("--permission-mode", write ? "acceptEdits" : "plan");
+
+    const res = await runSubprocess(bin, cbArgs, {
+      cwd,
+      timeoutMs,
+      stdinText: prompt,
+      extraEnv: spec.env,
+    });
+    return {
+      ok: res.ok,
+      target: spec.id,
+      model: chosenModel,
+      output: res.stdout,
+      error: res.ok ? "" : res.stderr || (res.timedOut ? "Timed out waiting for CodeBuddy CLI" : `Exited with code ${res.exitCode}`),
+      durationMs: res.durationMs,
+    };
+  }
 
   let injectedPrompt = false;
   let injectedModel = false;

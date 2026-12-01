@@ -1493,9 +1493,12 @@
       try {
         const res = await callTool("refresh_models", {});
         applyBackendPayload(res);
+        const newlyFound = Array.isArray(res?.discoveredHarnesses) ? res.discoveredHarnesses : [];
         if (pill) {
           pill.className = "text-[11px] px-2 py-0.5 rounded-full bg-[var(--background)] border border-[var(--border)] text-[var(--success)]";
-          pill.textContent = "✓ 模型列表已更新至最新";
+          pill.textContent = newlyFound.length > 0
+            ? `✓ 新发现本地 Harness: ${newlyFound.map((h) => h.id).join(", ")} · 模型已更新`
+            : "✓ 模型与本地 Harness 已扫描更新";
         }
       } catch (err) {
         const isPreview = err?.message === "PREVIEW_ONLY" || state.mode === "preview";
@@ -1539,7 +1542,15 @@
 
     async function pingAllProviders() {
       const ready = state.providers.filter((p) => p.available);
-      await Promise.all(ready.map((p) => pingSingle(p.id)));
+      const queue = [...ready];
+      const concurrency = 2;
+      const workers = Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
+        while (queue.length > 0) {
+          const item = queue.shift();
+          if (item) await pingSingle(item.id);
+        }
+      });
+      await Promise.all(workers);
     }
 
     // =========================================================================

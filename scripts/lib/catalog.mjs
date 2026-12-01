@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -338,6 +339,242 @@ function discoverDshModels(spec) {
   };
 }
 
+// Local AI coding harnesses auto-discovered when user clicks "Refresh Models" (refresh_models)
+export const DISCOVERABLE_LOCAL_HARNESSES = [
+  {
+    id: "codebuddy",
+    label: "Tencent CodeBuddy CLI",
+    type: "custom-cli",
+    binaries: process.platform === "win32" ? ["codebuddy.cmd", "codebuddy", "cbc.cmd", "cbc"] : ["codebuddy", "cbc"],
+    args: ["-p", "--output-format", "text"],
+    defaultModel: "default-model",
+    defaultEffort: "high",
+    efforts: ["minimal", "low", "medium", "high", "xhigh", "max"],
+    models: [
+      { id: "default-model", name: "default-model (CodeBuddy 默认主力)", status: "active" },
+      { id: "balanced-model", name: "balanced-model (均衡模式)", status: "active" },
+      { id: "fast-model", name: "fast-model (高速轻量)", status: "active" },
+      { id: "primary-model", name: "primary-model (主力编码)", status: "active" },
+      { id: "deep-model", name: "deep-model (深度推理)", status: "active" },
+    ],
+    capabilities: ["code-edit", "code-review", "reasoning", "council"],
+    notes: "Local Tencent CodeBuddy Code CLI (支持 --model / --effort / --permission-mode / -p 无头模式).",
+  },
+  {
+    id: "qwen",
+    label: "Qwen Code CLI",
+    type: "custom-cli",
+    binaries: process.platform === "win32" ? ["qwen.cmd", "qwen"] : ["qwen"],
+    args: ["-p", "{{PROMPT}}"],
+    defaultModel: "qwen-coder",
+    defaultEffort: "",
+    efforts: [],
+    models: [{ id: "qwen-coder", name: "Qwen Coder (CLI 默认)", status: "active" }],
+    capabilities: ["code-edit", "code-review", "reasoning", "council"],
+    notes: "Auto-discovered local Qwen Code CLI.",
+  },
+  {
+    id: "opencode",
+    label: "OpenCode CLI",
+    type: "custom-cli",
+    binaries: process.platform === "win32" ? ["opencode.cmd", "opencode.exe", "opencode"] : ["opencode"],
+    args: ["run", "{{PROMPT}}"],
+    defaultModel: "default",
+    defaultEffort: "",
+    efforts: [],
+    models: [{ id: "default", name: "OpenCode CLI 默认模型", status: "active" }],
+    capabilities: ["code-edit", "code-review", "reasoning", "council"],
+    notes: "Auto-discovered local OpenCode CLI.",
+  },
+  {
+    id: "aider",
+    label: "Aider CLI",
+    type: "custom-cli",
+    binaries: process.platform === "win32" ? ["aider.exe", "aider.cmd", "aider"] : ["aider"],
+    args: ["--message", "{{PROMPT}}", "--yes-always", "--no-auto-commits"],
+    defaultModel: "default",
+    defaultEffort: "",
+    efforts: [],
+    models: [{ id: "default", name: "Aider CLI 默认模型", status: "active" }],
+    capabilities: ["code-edit", "code-review", "council"],
+    notes: "Auto-discovered local Aider coding harness.",
+  },
+  {
+    id: "goose",
+    label: "Goose CLI",
+    type: "custom-cli",
+    binaries: process.platform === "win32" ? ["goose.exe", "goose.cmd", "goose"] : ["goose"],
+    args: ["run", "--text", "{{PROMPT}}"],
+    defaultModel: "default",
+    defaultEffort: "",
+    efforts: [],
+    models: [{ id: "default", name: "Goose CLI 默认模型", status: "active" }],
+    capabilities: ["code-edit", "reasoning", "council"],
+    notes: "Auto-discovered local Goose agent CLI.",
+  },
+  {
+    id: "cline",
+    label: "Cline CLI",
+    type: "custom-cli",
+    binaries: process.platform === "win32" ? ["cline.cmd", "cline"] : ["cline"],
+    args: ["{{PROMPT}}"],
+    defaultModel: "default",
+    defaultEffort: "",
+    efforts: [],
+    models: [{ id: "default", name: "Cline CLI 默认模型", status: "active" }],
+    capabilities: ["code-edit", "code-review", "council"],
+    notes: "Auto-discovered local Cline CLI.",
+  },
+  {
+    id: "kimi",
+    label: "Kimi CLI",
+    type: "custom-cli",
+    binaries: process.platform === "win32" ? ["kimi.cmd", "kimi.exe", "kimi"] : ["kimi"],
+    args: ["-p", "{{PROMPT}}"],
+    defaultModel: "default",
+    defaultEffort: "",
+    efforts: [],
+    models: [{ id: "default", name: "Kimi CLI 默认模型", status: "active" }],
+    capabilities: ["code-edit", "reasoning", "council"],
+    notes: "Auto-discovered local Kimi CLI.",
+  },
+  {
+    id: "cursor-agent",
+    label: "Cursor Agent CLI",
+    type: "custom-cli",
+    binaries: process.platform === "win32" ? ["cursor-agent.cmd", "cursor-agent.exe", "cursor-agent"] : ["cursor-agent"],
+    args: ["-p", "{{PROMPT}}"],
+    defaultModel: "default",
+    defaultEffort: "",
+    efforts: [],
+    models: [{ id: "default", name: "Cursor Agent CLI 默认模型", status: "active" }],
+    capabilities: ["code-edit", "code-review", "reasoning", "council"],
+    notes: "Auto-discovered local Cursor Agent CLI.",
+  },
+  {
+    id: "iflow",
+    label: "iFlow CLI",
+    type: "custom-cli",
+    binaries: process.platform === "win32" ? ["iflow.cmd", "iflow"] : ["iflow"],
+    args: ["-p", "{{PROMPT}}"],
+    defaultModel: "default",
+    defaultEffort: "",
+    efforts: [],
+    models: [{ id: "default", name: "iFlow CLI 默认模型", status: "active" }],
+    capabilities: ["code-edit", "reasoning", "council"],
+    notes: "Auto-discovered local iFlow CLI.",
+  },
+  {
+    id: "kiro-cli",
+    label: "Kiro CLI",
+    type: "custom-cli",
+    binaries: process.platform === "win32" ? ["kiro-cli.exe", "kiro-cli.cmd", "kiro-cli"] : ["kiro-cli"],
+    args: ["chat", "--no-interactive", "{{PROMPT}}"],
+    defaultModel: "default",
+    defaultEffort: "",
+    efforts: [],
+    models: [{ id: "default", name: "Kiro CLI 默认模型", status: "active" }],
+    capabilities: ["code-edit", "reasoning", "council"],
+    notes: "Auto-discovered local Kiro CLI.",
+  },
+];
+
+function discoverCodeBuddyModels(spec) {
+  const check = resolveCommandBinary(spec.binary || (process.platform === "win32" ? "codebuddy.cmd" : "codebuddy"));
+  if (!check.found) return null;
+  const bin = check.path || check.resolved;
+
+  const res = spawnSync(bin, ["--help"], {
+    encoding: "utf8",
+    timeout: 12_000,
+    shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(bin),
+    windowsHide: true,
+  });
+  const text = `${res.stdout || ""}\n${res.stderr || ""}`;
+  const m = /Currently supported:\s*\(([^)]+)\)/i.exec(text);
+  if (!m) return null;
+
+  const aliasLabels = {
+    "default-model": "default-model (CodeBuddy 默认主力)",
+    "fast-model": "fast-model (CodeBuddy 高速轻量)",
+    "balanced-model": "balanced-model (CodeBuddy 均衡模式)",
+    "primary-model": "primary-model (CodeBuddy 主力编码)",
+    "deep-model": "deep-model (CodeBuddy 深度推理)",
+  };
+
+  const ids = m[1]
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (ids.length === 0) return null;
+
+  const models = Array.from(new Set(ids)).map((id) => ({
+    id,
+    name: aliasLabels[id] || `${id} (CodeBuddy CLI)`,
+    efforts: ["minimal", "low", "medium", "high", "xhigh", "max"],
+    defaultEffort: "high",
+    status: "active",
+  }));
+
+  return {
+    source: `codebuddy --help live catalog (${models.length} models)`,
+    defaultModel: models.some((item) => item.id === "default-model") ? "default-model" : models[0].id,
+    models,
+    pruned: [],
+  };
+}
+
+export function discoverLocalHarnesses(dataDir) {
+  const merged = getMergedTargets(dataDir);
+  const userCfg = loadUserConfig(dataDir);
+  const newlyDiscovered = [];
+  const alreadyPresent = [];
+
+  for (const harness of DISCOVERABLE_LOCAL_HARNESSES) {
+    let foundCheck = null;
+    let foundBinaryName = "";
+    for (const candidate of harness.binaries) {
+      const check = resolveCommandBinary(candidate);
+      if (check.found) {
+        foundCheck = check;
+        foundBinaryName = candidate;
+        break;
+      }
+    }
+    if (!foundCheck) continue;
+
+    if (merged[harness.id]) {
+      alreadyPresent.push({ id: harness.id, binary: foundCheck.path || foundBinaryName });
+      continue;
+    }
+
+    saveUserTarget(dataDir, harness.id, {
+      ...(userCfg.targets[harness.id] || {}),
+      id: harness.id,
+      label: harness.label,
+      type: harness.type,
+      binary: foundBinaryName,
+      args: harness.args,
+      defaultModel: harness.defaultModel,
+      defaultEffort: harness.defaultEffort,
+      efforts: harness.efforts,
+      models: harness.models,
+      capabilities: harness.capabilities,
+      notes: harness.notes,
+      requireApiKey: false,
+      autoDiscovered: true,
+    });
+
+    newlyDiscovered.push({
+      id: harness.id,
+      label: harness.label,
+      binary: foundCheck.path || foundBinaryName,
+    });
+  }
+
+  return { newlyDiscovered, alreadyPresent };
+}
+
 async function discoverHttpProviderModels(spec) {
   const apiKey = resolveApiKey(spec);
   if (spec.requireApiKey !== false && !apiKey) {
@@ -408,6 +645,7 @@ async function discoverHttpProviderModels(spec) {
 }
 
 export async function refreshModelCatalogs(dataDir, { target = "" } = {}) {
+  const harnessScan = target ? { newlyDiscovered: [], alreadyPresent: [] } : discoverLocalHarnesses(dataDir);
   const merged = getMergedTargets(dataDir);
   const userCfg = loadUserConfig(dataDir);
   const targetIds = target ? [target] : Object.keys(merged);
@@ -431,6 +669,8 @@ export async function refreshModelCatalogs(dataDir, { target = "" } = {}) {
       discovery = discoverClaudeModels(spec);
     } else if (id === "dsh" || /dsh(\.cmd|\.exe)?$/i.test(spec.binary || "")) {
       discovery = discoverDshModels(spec);
+    } else if (id === "codebuddy" || /(?:^|[\\/])(?:codebuddy|cbc)(?:\.cmd|\.exe)?$/i.test(spec.binary || "")) {
+      discovery = discoverCodeBuddyModels(spec);
     } else if (spec.type === "openai-compat" || spec.type === "anthropic-api") {
       const avail = inspectTargetAvailability(spec);
       if (avail.available) {
@@ -493,13 +733,14 @@ export async function refreshModelCatalogs(dataDir, { target = "" } = {}) {
 
     // Persist updated models & defaultModel into user config if customized or discovered
     if (discovery || migratedFrom || removedExisting.length > 0 || userCfg.targets[id]) {
+      const existingApiKey = userCfg.targets[id]?.apiKey;
       saveUserTarget(dataDir, id, {
         ...(userCfg.targets[id] || {}),
         defaultModel: nextDefault,
         models: nextModels,
         lastCatalogSync: new Date().toISOString(),
         catalogSource: discovery?.source || "static-sanitized",
-        apiKey: "__KEEP__",
+        ...(existingApiKey ? { apiKey: "__KEEP__" } : {}),
       });
     }
 
@@ -521,8 +762,10 @@ export async function refreshModelCatalogs(dataDir, { target = "" } = {}) {
   return {
     ok: true,
     syncedAt: new Date().toISOString(),
+    discoveredHarnesses: harnessScan.newlyDiscovered,
     summary: {
       targetsChecked: report.length,
+      newlyDiscoveredHarnesses: harnessScan.newlyDiscovered.length,
       newlyAddedModels: totalAddedOrUpdated,
       retiredOrPrunedCount: totalPruned,
       defaultsAutoMigrated: totalDefaultMigrated,
