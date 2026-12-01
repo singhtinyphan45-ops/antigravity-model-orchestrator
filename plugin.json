@@ -8,11 +8,9 @@
     "name": "singhtinyphan45-ops",
     "url": "https://github.com/singhtinyphan45-ops"
   },
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/singhtinyphan45-ops/antigravity-model-orchestrator.git"
-  },
+  "repository": "https://github.com/singhtinyphan45-ops/antigravity-model-orchestrator",
   "homepage": "https://github.com/singhtinyphan45-ops/antigravity-model-orchestrator",
+  "license": "MIT",
   "suggestedPrompts": [
     "打开 Model Orchestrator 侧边栏控制台并检查当前可用的 AI 模型与思考等级",
     "启动多模型带关卡协同流水线：由我(Gemini)写代码，交给 Codex(gpt-6.2-astra · xhigh)做审查并打回修改",

@@ -140,9 +140,7 @@ export const BUILTIN_TARGETS = {
       { id: "deepseek-flash", name: "DeepSeek-V41-Flash (默认主力, 1M 上下文)", efforts: ["off", "low", "high", "max"], defaultEffort: "high" },
       { id: "deepseek-v4-pro", name: "DeepSeek-V4-Pro (高阶推理与编码旗舰)", efforts: ["off", "low", "high", "max"], defaultEffort: "high" },
     ],
-    env: {
-      DSH_HOME: path.join(os.homedir(), ".gemini", "antigravity", "scratch", ".dsh"),
-    },
+    env: {},
     capabilities: ["code-edit", "code-review", "reasoning", "council"],
     notes: "Local DeepSeek Harness CLI (支持 --patch 动态切换 reasoningEffort: off/low/high/max).",
     builtin: true,
@@ -257,9 +255,15 @@ export function loadUserConfig(dataDir) {
   try {
     const raw = fs.readFileSync(cfgPath, "utf8");
     const parsed = JSON.parse(raw);
+    const targets = parsed.targets && typeof parsed.targets === "object" ? parsed.targets : {};
+    for (const t of Object.values(targets)) {
+      if (t && t.apiKey === "__KEEP__") {
+        delete t.apiKey;
+      }
+    }
     return {
       defaultTarget: parsed.defaultTarget || "",
-      targets: parsed.targets && typeof parsed.targets === "object" ? parsed.targets : {},
+      targets,
     };
   } catch {
     return { defaultTarget: "", targets: {} };
@@ -275,9 +279,16 @@ export function saveUserTarget(dataDir, targetId, targetSpec) {
     ...targetSpec,
     id: targetId,
   };
-  if (targetSpec.apiKey === "__KEEP__" && existing.apiKey) {
-    merged.apiKey = existing.apiKey;
+  if (targetSpec.apiKey === "__KEEP__") {
+    if (existing.apiKey && existing.apiKey !== "__KEEP__") {
+      merged.apiKey = existing.apiKey;
+    } else {
+      delete merged.apiKey;
+    }
   } else if (targetSpec.apiKey === "") {
+    delete merged.apiKey;
+  }
+  if (merged.apiKey === "__KEEP__") {
     delete merged.apiKey;
   }
   cfg.targets[targetId] = merged;

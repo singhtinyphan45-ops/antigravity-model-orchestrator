@@ -157,7 +157,7 @@ async function runCodexCli(spec, opts) {
     if (prompt) args.push(prompt);
   } else {
     const sandbox = write ? "workspace-write" : "read-only";
-    args = ["exec", "-s", sandbox, "-o", tmpOut];
+    args = ["exec", "--skip-git-repo-check", "-s", sandbox, "-o", tmpOut];
     if (chosenModel) args.push("-m", chosenModel);
     if (chosenEffort) args.push("-c", `model_reasoning_effort="${chosenEffort}"`);
     if (cwd) args.push("-C", cwd);
