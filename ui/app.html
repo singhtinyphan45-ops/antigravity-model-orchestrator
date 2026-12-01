@@ -6,6 +6,41 @@
   <title>Model Orchestrator 侧边栏控制台</title>
   <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
   <style>
+    :root {
+      --background: var(--color-background-primary, #ffffff);
+      --foreground: var(--color-text-primary, #1f2328);
+      --card: var(--color-background-secondary, #f6f8fa);
+      --border: var(--color-border-primary, #d0d7de);
+      --primary: var(--color-ring-primary, #2563eb);
+      --primary-foreground: #ffffff;
+      --muted-foreground: var(--color-text-secondary, #656d76);
+      --success: var(--color-text-success, #16a34a);
+      --warning: var(--color-text-warning, #d97706);
+      --danger: var(--color-text-danger, #dc2626);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --background: var(--color-background-primary, #0f1117);
+        --foreground: var(--color-text-primary, #e6edf3);
+        --card: var(--color-background-secondary, #161b22);
+        --border: var(--color-border-primary, #30363d);
+        --primary: var(--color-ring-primary, #3b82f6);
+        --primary-foreground: #ffffff;
+        --muted-foreground: var(--color-text-secondary, #8b949e);
+        --success: var(--color-text-success, #22c55e);
+        --warning: var(--color-text-warning, #f59e0b);
+        --danger: var(--color-text-danger, #ef4444);
+      }
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+      background: var(--background);
+      color: var(--foreground);
+    }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    .hidden { display: none !important; }
     .spinner {
       display: inline-block;
       width: 12px;

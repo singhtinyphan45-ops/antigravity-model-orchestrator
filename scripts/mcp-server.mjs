@@ -536,6 +536,9 @@ async function handleRequest(msg) {
               _meta: {
                 ui: {
                   prefersBorder: false,
+                  csp: {
+                    resourceDomains: ["https://www.gstatic.com"],
+                  },
                 },
               },
             },
@@ -561,6 +564,9 @@ async function handleRequest(msg) {
                 _meta: {
                   ui: {
                     prefersBorder: false,
+                    csp: {
+                      resourceDomains: ["https://www.gstatic.com"],
+                    },
                   },
                 },
               },
