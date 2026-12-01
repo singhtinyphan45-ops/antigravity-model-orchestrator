@@ -641,10 +641,11 @@
       // Always attempt MCP App handshake first when inside an iframe (regardless of http/https/webview protocol)
       if (inIframe) {
         sendMcpRequest("ui/initialize", {
-          protocolVersion: "2025-03-26",
+          protocolVersion: "2026-01-26",
           appInfo: { name: "Model Orchestrator Console", version: "1.2.0" },
+          appCapabilities: {},
           capabilities: {},
-        }, 1200)
+        }, 3000)
           .then((res) => {
             state.mode = "mcp-app";
             state.hostCapabilities = res?.capabilities || res?.hostCapabilities || {};
