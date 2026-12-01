@@ -15,7 +15,7 @@
 - **🖥️ 原生侧边栏可视化控制台（零端口占用）**：基于 Antigravity MCP App (`ui://orchestrator/app.html`) 协议直接内嵌于右侧边栏或对话流中，无需手动开启本地网页服务，自适应客户端深浅色主题。
 - **🧠 基础型号与「思考等级 (`Effort`)」独立联动控制**：拒绝将同一模型的不同思考档位拆成一堆冗余型号！将「调用商 (`target`)」➔「基础模型型号 (`model`)」➔「思考等级 (`effort`)」解耦为三级智能联动下拉框：
   - **Antigravity (内置 Gemini 全系)**：`gemini-4-argon` / `neon` / `hydrogen` / `carbon` / `3.8-flash` + 独立档位 `low` / `medium` / `high` / `xhigh`
-  - **OpenAI Codex CLI (`codex`)**：`gpt-6-astra` / `gpt-6.1-sol` / `gpt-6.1-terra` / `gpt-6-sol` / `gpt-6-luna` + 独立透传 `-c model_reasoning_effort="none|low|medium|high|xhigh|max|ultra"`
+  - **OpenAI Codex CLI (`codex`)**：`gpt-6.2-astra` / `gpt-6.2-sol` / `gpt-6.1-sol` / `gpt-6.1-terra` / `gpt-6-astra` / `gpt-6-luna` + 独立透传 `-c model_reasoning_effort="none|low|medium|high|xhigh|max|ultra"`
   - **Claude Code CLI (`claude`)**：`fable` / `opus` / `sonnet` (`5.5` / `5.2`) + 独立透传 `--effort low|medium|high|xhigh|max`
   - **DeepSeek CLI (`dsh`)**：`deepseek-flash` (`V41-Flash`) / `deepseek-v4-pro` (`V4-Pro`) + 动态 `--patch` 注入 `reasoningEffort: off|low|high|max`
 - **🛡️ 带中间审查关卡与自动打回循环的协同流水线 (`run_pipeline`)**：
@@ -93,11 +93,11 @@ node install.mjs doctor
 装好插件后，你既可以在 **侧边栏可视化卡片** 中点选下拉框一键复制指令，也可以直接在聊天框里对 Antigravity 说：
 
 1. **我 (Gemini) 写代码 ➔ 外部模型 (Codex / Claude) 审查并打回修改**：
-   > *“请按多模型关卡流程执行任务：环节 1 由你 (`antigravity`，型号 `gemini-4-argon`，思考等级 `high`) 完成代码实现；关卡 1 交给 `codex` (型号 `gpt-6-astra`，思考等级 `xhigh`) 审查 Git Diff，若未通过则打回给你重改，直到通过为止。”*
+   > *“请按多模型关卡流程执行任务：环节 1 由你 (`antigravity`，型号 `gemini-4-argon`，思考等级 `high`) 完成代码实现；关卡 1 交给 `codex` (型号 `gpt-6.2-astra`，思考等级 `xhigh`) 审查 Git Diff，若未通过则打回给你重改，直到通过为止。”*
 2. **三剑客接力流水线（DeepSeek 定架构 ➔ Gate 1 ➔ Codex 写代码 ➔ Gate 2）**：
-   > *“启动三模型带关卡接力：环节 1 让 `dsh` (`deepseek-v4-pro`, `max`) 设计架构方案，由你把关审查；通过后环节 2 交给 `codex` (`gpt-6-astra`, `high`, `write:true`) 落地写代码，并由 `claude` (`opus`, `xhigh`) 做对抗式代码审查，不达标自动打回重改。”*
+   > *“启动三模型带关卡接力：环节 1 让 `dsh` (`deepseek-v4-pro`, `max`) 设计架构方案，由你把关审查；通过后环节 2 交给 `codex` (`gpt-6.2-astra`, `high`, `write:true`) 落地写代码，并由 `claude` (`opus`, `xhigh`) 做对抗式代码审查，不达标自动打回重改。”*
 3. **多模型评审团同题并行会诊 (`run_council`)**：
-   > *“召集多模型评审团：`antigravity (gemini-4-neon · xhigh)` + `codex (gpt-6-astra · ultra)` + `claude (fable · max)` + `dsh (deepseek-v4-pro · max)`，并行评估当前架构方案的优缺点与潜在盲区。”*
+   > *“召集多模型评审团：`antigravity (gemini-4-neon · xhigh)` + `codex (gpt-6.2-astra · ultra)` + `claude (fable · max)` + `dsh (deepseek-v4-pro · max)`，并行评估当前架构方案的优缺点与潜在盲区。”*
 4. **刷新本机最新在役模型列表 (`refresh_models`)**：
    > *“帮我刷新一下各调用商的最新模型列表。”*
 

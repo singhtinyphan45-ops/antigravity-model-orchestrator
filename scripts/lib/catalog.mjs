@@ -12,20 +12,25 @@ import {
 // Explicitly retired / deprecated models that should always be pruned and migrated
 export const KNOWN_RETIRED_MODELS = {
   codex: {
-    "gpt-5.4": "gpt-6-sol",
+    "gpt-6-sol": "gpt-6.2-sol",
+    "gpt-5.6-sol": "gpt-6.2-sol",
+    "gpt-5.6-terra": "gpt-6.1-terra",
+    "gpt-5.6-luna": "gpt-6-luna",
+    "gpt-5.4": "gpt-6.2-sol",
     "gpt-5.4-mini": "gpt-6-luna",
-    "gpt-5.5": "gpt-6.1-sol",
-    "gpt-5.2": "gpt-6.1-sol",
-    "gpt-5.1": "gpt-6.1-sol",
-    "gpt-4.1": "gpt-6.1-sol",
-    "o3": "gpt-6-astra",
+    "gpt-5.5": "gpt-6.2-sol",
+    "gpt-5.2": "gpt-6.2-sol",
+    "gpt-5.1": "gpt-6.2-sol",
+    "gpt-4.1": "gpt-6.2-sol",
+    "o3": "gpt-6.2-astra",
     "o4-mini": "gpt-6-luna",
   },
   openai: {
-    "gpt-5.4": "gpt-6-astra",
+    "gpt-6-sol": "gpt-6.2-sol",
+    "gpt-5.4": "gpt-6.2-astra",
     "gpt-5.4-mini": "gpt-6-luna",
-    "gpt-4.1": "gpt-6.1-sol",
-    "o3": "gpt-6-astra",
+    "gpt-4.1": "gpt-6.2-sol",
+    "o3": "gpt-6.2-astra",
     "o4-mini": "gpt-6-luna",
   },
   claude: {
@@ -55,8 +60,8 @@ export const KNOWN_RETIRED_MODELS = {
   openrouter: {
     "anthropic/claude-sonnet-4.6": "anthropic/claude-sonnet-5.5",
     "anthropic/claude-opus-4.6": "anthropic/claude-opus-5.5",
-    "openai/gpt-5.4": "openai/gpt-6-astra",
-    "openai/o3": "openai/gpt-6-astra",
+    "openai/gpt-5.4": "openai/gpt-6.2-astra",
+    "openai/o3": "openai/gpt-6.2-astra",
   },
 };
 
@@ -99,36 +104,36 @@ function discoverCodexModels(spec) {
   const chunk = text.slice(startIdx, Math.min(text.length, startIdx + 1_200_000));
 
   // Extract balanced JSON object for {"models": [...]}
+  // Only handle backslash escapes when inside a JSON string literal!
   let parsedCatalog = null;
   let depth = 0;
   let inString = false;
   let escaped = false;
   for (let i = 0; i < chunk.length; i++) {
     const ch = chunk[i];
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (ch === "\\") {
-      escaped = true;
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
       continue;
     }
     if (ch === '"') {
-      inString = !inString;
-      continue;
-    }
-    if (!inString) {
-      if (ch === "{") depth++;
-      else if (ch === "}") {
-        depth--;
-        if (depth === 0) {
-          try {
-            parsedCatalog = JSON.parse(chunk.slice(0, i + 1));
-          } catch {
-            parsedCatalog = null;
-          }
-          break;
+      inString = true;
+    } else if (ch === "{") {
+      depth++;
+    } else if (ch === "}") {
+      depth--;
+      if (depth === 0) {
+        try {
+          parsedCatalog = JSON.parse(chunk.slice(0, i + 1));
+        } catch {
+          parsedCatalog = null;
         }
+        break;
       }
     }
   }

@@ -141,7 +141,7 @@
           <button onclick="executeTaskNow()" id="btnRunTaskNow" class="px-4 py-2 rounded font-semibold bg-[var(--success)] text-white hover:opacity-90 flex items-center gap-1.5">
             ▶ 立即执行任务 (直调后端)
           </button>
-          <button onclick="sendTaskToChat()" class="px-3 py-2 rounded font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90">
+          <button onclick="sendTaskToChat()" id="btnSendTaskToChat" class="px-3 py-2 rounded font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90">
             💬 发送指令到当前对话
           </button>
           <button onclick="copyText('taskChatPreview', this)" class="px-3 py-2 rounded bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)]">
@@ -509,14 +509,15 @@
         latency: "待配 Key",
         endpoint: "https://api.openai.com/v1",
         effortFlag: "reasoning_effort: none/low/medium/high/xhigh/max",
-        defaultModel: "gpt-6-astra",
+        defaultModel: "gpt-6.2-astra",
         defaultEffort: "high",
         efforts: ["none", "low", "medium", "high", "xhigh", "max"],
         models: [
-          { id: "gpt-6-astra", name: "GPT-6-Astra", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" },
+          { id: "gpt-6.2-astra", name: "GPT-6.2-Astra", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" },
+          { id: "gpt-6.2-sol", name: "GPT-6.2-Sol", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium" },
           { id: "gpt-6.1-sol", name: "GPT-6.1-Sol", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium" },
           { id: "gpt-6.1-terra", name: "GPT-6.1 Terra", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" },
-          { id: "gpt-6-sol", name: "GPT-6-Sol", efforts: ["none", "low", "medium", "high", "xhigh"], defaultEffort: "medium" },
+          { id: "gpt-6-astra", name: "GPT-6-Astra", efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" },
           { id: "gpt-6-luna", name: "GPT-6-Luna", efforts: ["none", "low", "medium", "high"], defaultEffort: "low" },
         ],
       },
@@ -546,11 +547,12 @@
         latency: "待配 Key",
         endpoint: "https://openrouter.ai/api/v1",
         effortFlag: "reasoning.effort: low/medium/high/xhigh",
-        defaultModel: "openai/gpt-6-astra",
+        defaultModel: "openai/gpt-6.2-astra",
         defaultEffort: "high",
         efforts: ["low", "medium", "high", "xhigh"],
         models: [
-          { id: "openai/gpt-6-astra", name: "OpenAI: GPT-6-Astra", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
+          { id: "openai/gpt-6.2-astra", name: "OpenAI: GPT-6.2-Astra", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
+          { id: "openai/gpt-6.2-sol", name: "OpenAI: GPT-6.2-Sol", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "medium" },
           { id: "anthropic/claude-fable-5.2", name: "Anthropic: Claude Fable 5.2", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
           { id: "anthropic/claude-sonnet-5.5", name: "Anthropic: Claude Sonnet 5.5", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
           { id: "deepseek/deepseek-v4-pro", name: "DeepSeek: V4 Pro", efforts: ["low", "high"], defaultEffort: "high" },
@@ -605,33 +607,57 @@
         }
       });
 
-      if (inIframe && !isHttp) {
+      const setBadge = (txt) => {
+        const badgeEl = document.getElementById("runtimeModeBadge");
+        if (badgeEl) badgeEl.textContent = txt;
+      };
+
+      const fallbackNonMcp = () => {
+        if (isHttp) {
+          fetch("/api/tool", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: "list_models", arguments: {} }),
+          })
+            .then((r) => {
+              if (!r.ok) throw new Error("NO_HTTP_API");
+              state.mode = "web";
+              setBadge("🌐 本地直连模式");
+              return r.json();
+            })
+            .then((data) => applyBackendPayload(data))
+            .catch(() => {
+              state.mode = "preview";
+              setBadge("📋 内嵌预览模式");
+              renderAll();
+            });
+        } else {
+          state.mode = "preview";
+          setBadge("📋 内嵌预览模式");
+          renderAll();
+        }
+      };
+
+      // Always attempt MCP App handshake first when inside an iframe (regardless of http/https/webview protocol)
+      if (inIframe) {
         sendMcpRequest("ui/initialize", {
           protocolVersion: "2025-03-26",
           appInfo: { name: "Model Orchestrator Console", version: "1.2.0" },
           capabilities: {},
-        }, 1800)
+        }, 1200)
           .then((res) => {
             state.mode = "mcp-app";
             state.hostCapabilities = res?.capabilities || res?.hostCapabilities || {};
-            document.getElementById("runtimeModeBadge").textContent = "⚡ MCP 直连模式";
+            setBadge("⚡ MCP 直连模式");
             if (res?.hostContext) applyHostContext(res.hostContext);
             window.parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} }, "*");
             refreshAll();
           })
           .catch(() => {
-            state.mode = "preview";
-            document.getElementById("runtimeModeBadge").textContent = "📋 内嵌预览模式";
-            renderAll();
+            fallbackNonMcp();
           });
-      } else if (isHttp) {
-        state.mode = "web";
-        document.getElementById("runtimeModeBadge").textContent = "🌐 本地直连模式";
-        refreshAll();
       } else {
-        state.mode = "preview";
-        document.getElementById("runtimeModeBadge").textContent = "📋 内嵌预览模式";
-        renderAll();
+        fallbackNonMcp();
       }
     }
 
@@ -733,7 +759,8 @@
       if (Array.isArray(data.history)) state.history = data.history;
       if (data.configPath) {
         state.configPath = data.configPath;
-        document.getElementById("configPathText").textContent = `配置文件: ${data.configPath}`;
+        const cfgEl = document.getElementById("configPathText");
+        if (cfgEl) cfgEl.textContent = `配置文件: ${data.configPath}`;
       }
       renderAll();
     }
@@ -846,7 +873,7 @@
         role: "接力上一环节已通过审查的产出，继续完成本环节开发任务",
         gateEnabled: true,
         gateReviewerTarget: "codex",
-        gateReviewerModel: "gpt-6.1-sol",
+        gateReviewerModel: "gpt-6.2-sol",
         gateReviewerEffort: "high",
         gateCriteria: "审查本环节产出与 Git Diff 是否达标：通过则进入下一环节，未通过则打回重改",
       });
@@ -1096,6 +1123,31 @@
     // =========================================================================
     // Real Direct Execution via callTool("delegate_task" | "run_pipeline")
     // =========================================================================
+    async function copyToClipboard(text) {
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+          return true;
+        }
+      } catch {
+        // fallback below for sandboxed iframes
+      }
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        const ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+        return ok;
+      } catch {
+        return false;
+      }
+    }
+
     async function executeTaskNow() {
       const task = (document.getElementById("taskPrompt")?.value || "").trim();
       const cwd = (document.getElementById("taskCwd")?.value || "").trim() || undefined;
@@ -1103,10 +1155,33 @@
       const outBox = document.getElementById("taskExecutionResultArea");
       const btn = document.getElementById("btnRunTaskNow");
 
-      if (!task) return;
+      if (!task) {
+        outBox.innerHTML = `<div class="p-2.5 rounded bg-[var(--background)] border border-[var(--warning)] text-[var(--warning)]">⚠️ 请先在上方输入任务目标与要求 (task / prompt)。</div>`;
+        return;
+      }
 
-      if (state.mode === "preview") {
-        await sendTaskToChat();
+      if (state.mode === "preview" || state.mode === "detecting") {
+        const chatPrompt = document.getElementById("taskChatPreview")?.textContent || "";
+        const cliCmd = document.getElementById("taskCliPreview")?.textContent || "";
+        const copied = await copyToClipboard(chatPrompt);
+        btn.textContent = copied ? "✓ 已复制执行指令" : "📋 请复制下方指令";
+        setTimeout(() => { btn.innerHTML = "▶ 立即执行任务 (直调后端)"; }, 1800);
+        outBox.innerHTML = `
+          <div class="p-3 rounded-lg bg-[var(--background)] border border-[var(--primary)] space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="font-semibold text-[var(--primary)]">📋 当前处于内嵌预览模式（无直接 MCP 后端连接）</span>
+              <span class="text-[11px] text-[var(--success)]">${copied ? "✓ 已自动复制对话指令到剪贴板" : "请点击右侧按钮复制"}</span>
+            </div>
+            <div class="text-[var(--muted-foreground)]">
+              请直接按 <code>Ctrl+V</code> 将以下指令粘贴到 Antigravity 聊天框发送给我立即执行，或在 MCP 侧边栏（<code>+</code> → Model Orchestrator）打开以启用直连执行：
+            </div>
+            <div class="p-2 rounded bg-[var(--card)] border border-[var(--border)] font-mono text-[11px] break-all select-all">${escapeHtml(chatPrompt)}</div>
+            <div class="flex flex-wrap gap-2">
+              <button onclick="copyText('taskChatPreview', this)" class="px-2.5 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-medium">📋 复制对话指令</button>
+              <button onclick="copyText('taskCliPreview', this)" class="px-2.5 py-1 rounded bg-[var(--card)] border border-[var(--border)]">💻 复制终端 CLI 命令</button>
+            </div>
+          </div>
+        `;
         return;
       }
 
@@ -1210,20 +1285,54 @@
 
     async function sendTaskToChat() {
       const text = document.getElementById("taskChatPreview")?.textContent || "";
+      const outBox = document.getElementById("taskExecutionResultArea");
+      const btn = document.getElementById("btnSendTaskToChat");
+      if (!text) return;
+
       if (state.mode === "mcp-app") {
+        if (btn) {
+          btn.disabled = true;
+          btn.innerHTML = `<span class="spinner"></span> 正在发送...`;
+        }
         try {
-          await sendMcpRequest("ui/message", {
-            role: "user",
-            content: { type: "text", text },
-          });
+          await sendMcpRequest(
+            "ui/message",
+            {
+              role: "user",
+              content: { type: "text", text },
+            },
+            1500
+          );
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = "✓ 已发送到当前对话";
+            setTimeout(() => { btn.textContent = "💬 发送指令到当前对话"; }, 1800);
+          }
+          if (outBox) {
+            outBox.innerHTML = `<div class="p-2.5 rounded bg-[var(--background)] border border-[var(--success)] text-[var(--success)]">✅ 已通过 MCP 通道将任务指令直接发送到当前 Antigravity 对话！</div>`;
+          }
           return;
         } catch {
-          // fallback to clipboard
+          if (btn) btn.disabled = false;
+          // fall through to clipboard fallback
         }
       }
-      navigator.clipboard.writeText(text);
-      const pill = document.getElementById("syncToastPill");
-      pill.textContent = "✓ 已复制指令，请粘贴到聊天框发送";
+
+      const copied = await copyToClipboard(text);
+      if (btn) {
+        btn.textContent = copied ? "✓ 已复制对话指令" : "📋 请手动复制下方指令";
+        setTimeout(() => { btn.textContent = "💬 发送指令到当前对话"; }, 1800);
+      }
+      if (outBox) {
+        outBox.innerHTML = `
+          <div class="p-3 rounded-lg bg-[var(--background)] border border-[var(--success)] space-y-1.5">
+            <div class="font-semibold text-[var(--success)]">
+              ${copied ? "✅ 已将对话指令复制到剪贴板！请直接在聊天输入框按 Ctrl+V 粘贴发送：" : "📋 当前环境限制自动注入对话，请选中复制下方指令粘贴到聊天框："}
+            </div>
+            <div class="p-2 rounded bg-[var(--card)] border border-[var(--border)] font-mono text-[11px] break-all select-all">${escapeHtml(text)}</div>
+          </div>
+        `;
+      }
     }
 
     // =========================================================================
@@ -1342,15 +1451,33 @@
     async function refreshModelList() {
       const btn = document.getElementById("btnRefreshModels");
       const pill = document.getElementById("syncToastPill");
+      const outBox = document.getElementById("taskExecutionResultArea");
       btn.disabled = true;
       btn.innerHTML = `<span class="spinner"></span> 正在刷新...`;
       try {
         const res = await callTool("refresh_models", {});
         applyBackendPayload(res);
-        pill.textContent = "✓ 模型列表已更新至最新";
-      } catch {
-        pill.textContent = "✓ 模型列表已同步至最新";
-        renderAll();
+        if (pill) {
+          pill.className = "text-[11px] px-2 py-0.5 rounded-full bg-[var(--background)] border border-[var(--border)] text-[var(--success)]";
+          pill.textContent = "✓ 模型列表已更新至最新";
+        }
+      } catch (err) {
+        const isPreview = err?.message === "PREVIEW_ONLY" || state.mode === "preview";
+        const reason = isPreview ? "预览模式未连接 MCP 后端" : (err?.message || "刷新失败");
+        if (pill) {
+          pill.className = "text-[11px] px-2 py-0.5 rounded-full bg-[var(--background)] border border-[var(--warning)] text-[var(--warning)]";
+          pill.textContent = `⚠️ 刷新未执行 (${reason})`;
+        }
+        if (outBox) {
+          const refreshCmd = `node "${CLI_PATH}" refresh-models`;
+          outBox.innerHTML = `
+            <div class="p-2.5 rounded bg-[var(--background)] border border-[var(--warning)] space-y-1.5">
+              <div class="font-semibold text-[var(--warning)]">⚠️ 无法直接刷新模型目录：${escapeHtml(reason)}</div>
+              <div class="text-[var(--muted-foreground)]">请在终端运行以下命令，或直接在聊天框对我说「帮我刷新一下各调用商的最新模型列表」：</div>
+              <div class="p-1.5 rounded bg-[var(--card)] font-mono text-[11px] select-all">${escapeHtml(refreshCmd)}</div>
+            </div>
+          `;
+        }
       } finally {
         btn.disabled = false;
         btn.textContent = "🔄 刷新模型列表";
@@ -1368,9 +1495,9 @@
       try {
         const res = await callTool("test_provider", { target: id });
         el.textContent = res.ok ? `· ✅ ${res.latencyMs}ms (${res.message})` : `· ❌ ${res.message}`;
-      } catch {
-        const p = state.providers.find((x) => x.id === id);
-        el.textContent = `· ✅ ${p?.latency || "已就绪"}`;
+      } catch (err) {
+        const reason = err?.message === "PREVIEW_ONLY" ? "未连接 MCP 后端，无法实测" : (err?.message || "探测失败");
+        el.textContent = `· ⚠️ ${reason}`;
       }
     }
 
@@ -1447,8 +1574,10 @@
       const area = document.getElementById("councilResultsArea");
 
       if (!members.length || !prompt) return;
-      if (state.mode === "preview") {
-        navigator.clipboard.writeText(document.getElementById("councilChatPreview").textContent);
+      if (state.mode === "preview" || state.mode === "detecting") {
+        const text = document.getElementById("councilChatPreview")?.textContent || "";
+        const copied = await copyToClipboard(text);
+        area.innerHTML = `<div class="p-2.5 rounded bg-[var(--background)] border border-[var(--primary)] text-[var(--primary)]">${copied ? "✅ 预览模式无法直连后端，已自动复制评审团对话指令，请直接 Ctrl+V 粘贴到聊天框发送！" : "📋 预览模式无法直连后端，请复制上方评审团指令到聊天框发送。"}</div>`;
         return;
       }
 
@@ -1557,12 +1686,14 @@
     }
 
     async function executeReviewNow() {
-      if (state.mode === "preview") {
-        navigator.clipboard.writeText(document.getElementById("revChatPreview").textContent);
-        return;
-      }
       const btn = document.getElementById("btnRunReviewNow");
       const out = document.getElementById("reviewOutputArea");
+      if (state.mode === "preview" || state.mode === "detecting") {
+        const text = document.getElementById("revChatPreview")?.textContent || "";
+        const copied = await copyToClipboard(text);
+        out.innerHTML = `<div class="p-2.5 rounded bg-[var(--background)] border border-[var(--primary)] text-[var(--primary)]">${copied ? "✅ 预览模式无法直连后端，已自动复制代码审查对话指令，请直接 Ctrl+V 粘贴到聊天框发送！" : "📋 预览模式无法直连后端，请复制上方审查指令到聊天框发送。"}</div>`;
+        return;
+      }
       btn.disabled = true;
       btn.innerHTML = `<span class="spinner"></span> 正在执行代码审查...`;
       out.innerHTML = `<div class="p-3 rounded bg-[var(--background)] border border-[var(--border)]"><span class="spinner"></span> 正在收集 Git Diff 并执行审查...</div>`;
@@ -1748,7 +1879,7 @@
         kimi: { id: "kimi", label: "Kimi (Moonshot AI)", type: "openai-compat", model: "kimi-k2-0711-preview", url: "https://api.moonshot.cn/v1", env: "MOONSHOT_API_KEY", models: "kimi-k2-0711-preview, moonshot-v1-128k" },
         qwen: { id: "qwen", label: "通义千问 (DashScope)", type: "openai-compat", model: "qwen3-coder-plus", url: "https://dashscope.aliyuncs.com/compatible-mode/v1", env: "DASHSCOPE_API_KEY", models: "qwen3-coder-plus, qwen-max-latest" },
         siliconflow: { id: "siliconflow", label: "SiliconFlow 硅基流动", type: "openai-compat", model: "deepseek-ai/DeepSeek-V4-Pro", url: "https://api.siliconflow.cn/v1", env: "SILICONFLOW_API_KEY", models: "deepseek-ai/DeepSeek-V4-Pro, Qwen/Qwen3-Coder-Plus" },
-        openrouter: { id: "openrouter", label: "OpenRouter", type: "openai-compat", model: "openai/gpt-6-astra", url: "https://openrouter.ai/api/v1", env: "OPENROUTER_API_KEY", models: "openai/gpt-6-astra, anthropic/claude-fable-5.2, deepseek/deepseek-v4-pro" },
+        openrouter: { id: "openrouter", label: "OpenRouter", type: "openai-compat", model: "openai/gpt-6.2-astra", url: "https://openrouter.ai/api/v1", env: "OPENROUTER_API_KEY", models: "openai/gpt-6.2-astra, openai/gpt-6.2-sol, anthropic/claude-fable-5.2, deepseek/deepseek-v4-pro" },
         ollama: { id: "ollama", label: "Ollama 本地服务", type: "openai-compat", model: "qwen2.5-coder:32b", url: "http://127.0.0.1:11434/v1", env: "", models: "qwen2.5-coder:32b, deepseek-r1:32b" },
       };
       const p = presets[key];
@@ -1833,11 +1964,11 @@
       });
     }
 
-    function copyText(elId, btn) {
+    async function copyText(elId, btn) {
       const text = document.getElementById(elId)?.textContent || "";
-      navigator.clipboard.writeText(text);
+      const ok = await copyToClipboard(text);
       const old = btn.textContent;
-      btn.textContent = "✓ 已复制";
+      btn.textContent = ok ? "✓ 已复制" : "⚠️ 复制失败";
       setTimeout(() => (btn.textContent = old), 1400);
     }
 

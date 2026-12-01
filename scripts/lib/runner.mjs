@@ -753,7 +753,7 @@ export async function runPipeline(dataDir, opts) {
         gate: {
           enabled: true,
           reviewerTarget: "codex",
-          reviewerModel: "gpt-6-astra",
+          reviewerModel: "gpt-6.2-astra",
           reviewGitDiff: true,
           verifyCommand: opts.verifyCommand || "",
           criteria: "由外部模型严苛审查我 (Antigravity) 写出的 Git Diff 与代码逻辑：若发现任何 Bug、边界遗漏或设计缺陷则判定 REJECT 打回给我重改，通过后放行。",
@@ -780,7 +780,7 @@ export async function runPipeline(dataDir, opts) {
       {
         name: "环节 2 · 沙箱落地编码实现",
         target: "codex",
-        model: "gpt-6-astra",
+        model: "gpt-6.2-astra",
         role: "核心实现工程师：严格按照已通过审查的环节 1 架构方案，在工作区编写或修改代码（严禁执行 git commit）。",
         mode: "task",
         write: true,
@@ -806,7 +806,7 @@ export async function runPipeline(dataDir, opts) {
         gate: {
           enabled: true,
           reviewerTarget: "codex",
-          reviewerModel: "gpt-6.1-sol",
+          reviewerModel: "gpt-6.2-sol",
           reviewGitDiff: true,
           verifyCommand: opts.verifyCommand || "",
           criteria: "严苛审查 Git Diff 改动与边界异常。若有任何功能缺陷或潜在 Bug 则打回给 claude 返工修改，直至通过。",
@@ -836,7 +836,7 @@ export async function runPipeline(dataDir, opts) {
       {
         name: "环节 2 · Codex 综合两家方案落地编码",
         target: "codex",
-        model: "gpt-6-astra",
+        model: "gpt-6.2-astra",
         role: "首席实现工程师：综合前两位专家的架构与算法方案，在工作区编写最终代码（严禁执行 git commit）。",
         mode: "task",
         write: true,
