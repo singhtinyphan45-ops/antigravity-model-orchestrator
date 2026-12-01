@@ -655,6 +655,12 @@ function processBuffer() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+  process.on("uncaughtException", (err) => {
+    process.stderr.write(`[model-orchestrator mcp-server] uncaughtException: ${err?.stack || err}\n`);
+  });
+  process.on("unhandledRejection", (err) => {
+    process.stderr.write(`[model-orchestrator mcp-server] unhandledRejection: ${err?.stack || err}\n`);
+  });
   process.stdin.on("data", (chunk) => {
     buffer = Buffer.concat([buffer, chunk]);
     processBuffer();

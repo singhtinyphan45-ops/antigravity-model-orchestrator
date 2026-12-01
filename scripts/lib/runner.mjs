@@ -121,10 +121,19 @@ function runSubprocess(binary, args, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, stdi
       });
     });
 
-    if (stdinText) {
-      child.stdin.write(stdinText);
+    if (child.stdin) {
+      child.stdin.on("error", () => {
+        // Ignore EPIPE/EOF if child exits before stdin finishes flushing
+      });
+      try {
+        if (stdinText) {
+          child.stdin.write(stdinText);
+        }
+        child.stdin.end();
+      } catch {
+        // Ignore synchronous write errors on closed pipe
+      }
     }
-    child.stdin.end();
   });
 }
 
