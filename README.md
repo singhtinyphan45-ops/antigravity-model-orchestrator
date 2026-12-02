@@ -35,12 +35,13 @@
 ## 🌟 跨平台通用独立 Skills（已上架 Agensi Marketplace）
 
 > **不止于 Antigravity！** 本开源仓库是面向 Google Antigravity 的完整 MCP 插件与侧边栏控制台。  
-> 如果你也希望在 **Claude Code、OpenAI Codex、Cursor、OpenCode、CodeBuddy 或任意支持 Agent Skills 的 AI 编程助手** 中直接使用同样的核心多模型协作能力——**无需部署 MCP Server、零第三方依赖、跨平台通用、即装即用**——欢迎在 **Agensi Marketplace** 获取我们提炼封装的两款官方通用独立 Skills（均已通过 Agensi 安全审核并正式上架）：
+> 如果你也希望在 **Claude Code、OpenAI Codex、Cursor、OpenCode、CodeBuddy 或任意支持 Agent Skills 的 AI 编程助手** 中直接使用同样的核心多模型协作能力——**无需部署 MCP Server、零第三方依赖、跨平台通用、即装即用**——欢迎在 **Agensi Marketplace** 获取我们提炼封装的「多模型工程三件套」官方通用独立 Skills：
 
 | 通用独立 Skill | 适用场景与核心能力 | Agensi 商店直达 |
 | :--- | :--- | :--- |
 | **[Quality-Gated Multi-Model Pipeline](https://agensi.io/skills/quality-gated-multi-model-pipeline)** | **跨模型质量门禁接力流水线**：自动发现本机已安装的编码 CLI（`codex` / `claude` / `dsh` / `codebuddy` / `ollama` 等），支持「写代码 ➔ 本地测试/构建硬门禁 ➔ 跨家族模型审查 ➔ 未通过自动携带报错打回返工」的自动化闭环，把单模型盲写升级为可验证的多模型工程流水线。 | [前往 Agensi 获取 →](https://agensi.io/skills/quality-gated-multi-model-pipeline) |
 | **[Adversarial Cross-Model Code Review](https://agensi.io/skills/adversarial-cross-model-code-review)** | **跨模型对抗式代码审查**：自动采集 Git 变更（未提交 Diff / 分支对比 / PR），内置敏感密钥自动脱敏防泄露，强制跨模型家族独立挑刺（避免同一模型自我审查盲区），输出带文件行号证据、风险分级与明确 `APPROVE / REQUEST_CHANGES` 裁决的专业审查报告。 | [前往 Agensi 获取 →](https://agensi.io/skills/adversarial-cross-model-code-review) |
+| **[Multi-Model Council & Debate](https://agensi.io/skills/multi-model-council-debate)** | **多模型并行评审团与架构辩论**：面对架构选型、疑难 Bug 排查或重大重构决策时，并行召集多个不同家族模型从各自专家视角独立评估并展开交锋辩论，自动提炼共识、分歧点与潜在盲区，避免单一模型的思维定式。 | [前往 Agensi 获取 →](https://agensi.io/skills/multi-model-council-debate) |
 
 **为什么选择通用独立 Skills？**
 - **跨工具通用**：一套标准 `SKILL.md` + 零依赖纯 Node.js ESM 脚本，不绑定任何特定 IDE 或 MCP 宿主，任意支持 Skills 的 Agent 都能直接调用。
