@@ -141,3 +141,36 @@ export function cancelJob(dataDir, jobId) {
   fs.writeFileSync(metaPath, JSON.stringify(updated, null, 2));
   return { found: true, jobId, cancelled: true, status: "cancelled" };
 }
+
+export function deleteJob(dataDir, jobId) {
+  const safeId = String(jobId || "").trim();
+  if (!safeId || safeId.includes("/") || safeId.includes("\\") || safeId.includes("..")) {
+    return { ok: false, deleted: false, error: `Invalid jobId '${jobId}'.` };
+  }
+  const jobDir = path.join(getJobsRoot(dataDir), safeId);
+  if (!fs.existsSync(jobDir)) {
+    return { ok: false, deleted: false, jobId: safeId, error: `Job '${safeId}' not found.` };
+  }
+  const status = getJobStatus(dataDir, safeId);
+  if (status.found && status.status === "running" && status.pid && isPidAlive(status.pid)) {
+    try {
+      process.kill(status.pid, "SIGTERM");
+    } catch {
+      // ignore if already gone
+    }
+  }
+  fs.rmSync(jobDir, { recursive: true, force: true });
+  return { ok: true, deleted: true, jobId: safeId };
+}
+
+export function clearFinishedJobs(dataDir) {
+  const jobs = listJobs(dataDir, 200);
+  const deletedIds = [];
+  for (const job of jobs) {
+    if (job.status !== "running") {
+      const res = deleteJob(dataDir, job.jobId);
+      if (res.deleted) deletedIds.push(job.jobId);
+    }
+  }
+  return { ok: true, deletedCount: deletedIds.length, deletedIds };
+}

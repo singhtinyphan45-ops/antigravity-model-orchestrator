@@ -66,24 +66,21 @@ export const BUILTIN_TARGETS = {
     type: "antigravity-native",
     label: "Antigravity (我 · 内置 Gemini 与原生模型池)",
     binary: "antigravity-host",
-    defaultModel: "gemini-4-argon",
-    defaultEffort: "medium",
+    defaultModel: "gemini-4-neon",
+    defaultEffort: "high",
     efforts: ["low", "medium", "high", "xhigh"],
     models: [
-      { id: "gemini-4-argon", name: "Gemini 4 Argon (默认均衡主力)", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
       { id: "gemini-4-neon", name: "Gemini 4 Neon (高阶工程与极限推理)", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
       { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen (深度科学/复杂推理)", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
       { id: "gemini-4-carbon", name: "Gemini 4 Carbon (核心编码主力)", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
-      { id: "gemini-3.8-flash", name: "Gemini 3.8 Flash (极速轻量)", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
-      { id: "gemini-pro-orchestrator-argon", name: "Orchestrator (Argon 编排专项)", efforts: [], defaultEffort: "" },
-      { id: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon 编排专项)", efforts: [], defaultEffort: "" },
-      { id: "gemini-pro-orchestrator", name: "Orchestrator (Carbon 编排专项)", efforts: [], defaultEffort: "" },
       { id: "claude-opus-5-5", name: "Claude Opus 5.5 (Antigravity 内置)", efforts: ["low", "medium", "high"], defaultEffort: "high" },
       { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5 (Antigravity 内置)", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
       { id: "gpt-oss-120b", name: "GPT-OSS 120B (Antigravity 内置)", efforts: ["medium"], defaultEffort: "medium" },
     ],
     capabilities: ["native-host", "code-edit", "code-review", "reasoning", "orchestrator", "council"],
-    notes: "Antigravity 宿主原生模型池 (型号与思考等级分离: low / medium / high / xhigh).",
+    notes: "Antigravity 宿主原生模型池 (静态预设，可在控制台点击⚙️手动增删型号).",
+    catalogSyncMode: "static-only",
+    catalogSource: "Host static preset (no external API; editable in UI)",
     builtin: true,
   },
   codex: {
@@ -401,6 +398,9 @@ export function listTargetsWithStatus(dataDir) {
       status: status.reason,
       capabilities: spec.capabilities || [],
       notes: spec.notes || "",
+      catalogSource: spec.catalogSource || "",
+      catalogSyncMode: spec.catalogSyncMode || "",
+      lastCatalogSync: spec.lastCatalogSync || "",
       isBuiltin: Boolean(spec.isBuiltin),
       isCustomized: Boolean(spec.isCustomized),
     };
@@ -438,5 +438,35 @@ export function appendHistory(dataDir, entry) {
     return item;
   } catch {
     return null;
+  }
+}
+
+export function deleteHistoryEntry(dataDir, historyId) {
+  const safeId = String(historyId || "").trim();
+  if (!safeId) return { ok: false, deleted: false, error: "Missing historyId." };
+  const p = getHistoryPath(dataDir);
+  if (!fs.existsSync(p)) return { ok: true, deleted: false, historyId: safeId };
+  try {
+    const list = JSON.parse(fs.readFileSync(p, "utf8"));
+    if (!Array.isArray(list)) return { ok: true, deleted: false, historyId: safeId };
+    const next = list.filter((item) => item.id !== safeId);
+    const deleted = next.length !== list.length;
+    fs.writeFileSync(p, JSON.stringify(next, null, 2));
+    return { ok: true, deleted, historyId: safeId };
+  } catch (err) {
+    return { ok: false, deleted: false, error: err?.message || "Failed to update history.json" };
+  }
+}
+
+export function clearHistory(dataDir) {
+  const p = getHistoryPath(dataDir);
+  if (!fs.existsSync(p)) return { ok: true, deletedCount: 0 };
+  try {
+    const list = JSON.parse(fs.readFileSync(p, "utf8"));
+    const count = Array.isArray(list) ? list.length : 0;
+    fs.writeFileSync(p, JSON.stringify([], null, 2));
+    return { ok: true, deletedCount: count };
+  } catch (err) {
+    return { ok: false, deletedCount: 0, error: err?.message || "Failed to clear history.json" };
   }
 }

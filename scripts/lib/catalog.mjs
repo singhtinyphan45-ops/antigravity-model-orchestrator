@@ -64,6 +64,10 @@ export const KNOWN_RETIRED_MODELS = {
     "openai/gpt-5.4": "openai/gpt-6.2-astra",
     "openai/o3": "openai/gpt-6.2-astra",
   },
+  antigravity: {
+    "gemini-4-argon": "gemini-4-neon",
+    "gemini-3.8-flash": "gemini-4-carbon",
+  },
 };
 
 function findActualCodexExe(resolvedBin) {
@@ -379,6 +383,7 @@ export const DISCOVERABLE_LOCAL_HARNESSES = [
     type: "custom-cli",
     binaries: process.platform === "win32" ? ["opencode.cmd", "opencode.exe", "opencode"] : ["opencode"],
     args: ["run", "{{PROMPT}}"],
+    modelsProbe: { args: ["models"] },
     defaultModel: "default",
     defaultEffort: "",
     efforts: [],
@@ -392,6 +397,7 @@ export const DISCOVERABLE_LOCAL_HARNESSES = [
     type: "custom-cli",
     binaries: process.platform === "win32" ? ["aider.exe", "aider.cmd", "aider"] : ["aider"],
     args: ["--message", "{{PROMPT}}", "--yes-always", "--no-auto-commits"],
+    modelsProbe: { args: ["--list-models", ""] },
     defaultModel: "default",
     defaultEffort: "",
     efforts: [],
@@ -524,6 +530,212 @@ function discoverCodeBuddyModels(spec) {
   };
 }
 
+function findAgyBinary() {
+  const check = resolveCommandBinary(process.platform === "win32" ? "agy.exe" : "agy");
+  if (check.found) return check.path || check.resolved;
+  if (process.platform === "win32") {
+    const candidates = [
+      path.join(process.env.LOCALAPPDATA || "", "agy", "bin", "agy.exe"),
+      path.join(process.env.APPDATA || "", "Antigravity", "bin", "agy.exe"),
+      path.join(process.env.USERPROFILE || "", ".gemini", "antigravity", "bin", "agy.exe"),
+    ];
+    for (const c of candidates) {
+      if (c && fs.existsSync(c)) return c;
+    }
+  }
+  return "";
+}
+
+function discoverAntigravityModels() {
+  const agyBin = findAgyBinary();
+  if (!agyBin) return null;
+
+  const res = spawnSync(agyBin, ["models"], {
+    encoding: "utf8",
+    timeout: 15_000,
+    windowsHide: true,
+  });
+  if (res.error || res.status !== 0) return null;
+
+  const text = `${res.stdout || ""}\n${res.stderr || ""}`;
+  const effortOrder = ["low", "medium", "high", "xhigh", "max"];
+  const grouped = new Map();
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || /^fetching\b/i.test(line)) continue;
+    const parts = line.split(/\t+/);
+    const fullId = (parts[0] || "").trim();
+    const displayName = (parts[1] || "").trim();
+    if (!fullId || !/^[a-z0-9][a-z0-9._-]{2,80}$/i.test(fullId)) continue;
+
+    const effMatch = /^(.*?)-(low|medium|high|xhigh|max)$/i.exec(fullId);
+    if (effMatch) {
+      const baseId = effMatch[1];
+      const eff = effMatch[2].toLowerCase();
+      const baseName = displayName.replace(/\s*\((Low|Medium|High|XHigh|Max)\)\s*$/i, "").trim() || baseId;
+      let entry = grouped.get(baseId);
+      if (!entry) {
+        entry = {
+          id: baseId,
+          name: `${baseName} (Antigravity 实时在线)`,
+          efforts: [],
+          defaultEffort: eff,
+          status: "active",
+        };
+        grouped.set(baseId, entry);
+      }
+      if (!entry.efforts.includes(eff)) {
+        entry.efforts.push(eff);
+      }
+    } else {
+      if (!grouped.has(fullId)) {
+        grouped.set(fullId, {
+          id: fullId,
+          name: displayName ? `${displayName} (Antigravity 实时在线)` : fullId,
+          efforts: [],
+          defaultEffort: "",
+          status: "active",
+        });
+      }
+    }
+  }
+
+  const models = Array.from(grouped.values()).map((m) => {
+    if (m.efforts.length > 0) {
+      m.efforts.sort((a, b) => effortOrder.indexOf(a) - effortOrder.indexOf(b));
+      if (!m.efforts.includes(m.defaultEffort)) {
+        m.defaultEffort = m.efforts.includes("high")
+          ? "high"
+          : m.efforts.includes("medium")
+          ? "medium"
+          : m.efforts[0];
+      }
+    }
+    return m;
+  });
+
+  if (models.length === 0) return null;
+  const preferredDefault =
+    models.find((m) => m.id === "gemini-4-neon")?.id || models[0].id;
+  return {
+    source: `agy models live catalog (${models.length} models)`,
+    defaultModel: preferredDefault,
+    models,
+    pruned: [],
+  };
+}
+
+function parseCliModelsOutput(text, customPattern = "") {
+  const trimmed = String(text || "").trim();
+  if (!trimmed) return [];
+
+  if (customPattern) {
+    try {
+      const re = new RegExp(customPattern, "g");
+      const out = [];
+      let m;
+      while ((m = re.exec(trimmed)) !== null) {
+        const val = (m[1] || m[0] || "").trim();
+        if (val) out.push(val);
+      }
+      if (out.length > 0) return Array.from(new Set(out));
+    } catch {
+      // Ignore invalid custom regex
+    }
+  }
+
+  // 1. JSON array or { models: [...] } / { data: [...] }
+  if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      const arr = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.models)
+        ? parsed.models
+        : Array.isArray(parsed?.data)
+        ? parsed.data
+        : [];
+      const ids = arr
+        .map((item) => (typeof item === "string" ? item : item?.id || item?.name || ""))
+        .map((s) => String(s).trim())
+        .filter(Boolean);
+      if (ids.length > 0) return Array.from(new Set(ids));
+    } catch {
+      // Not pure JSON; continue to text parsers
+    }
+  }
+
+  // 2. "Currently supported: (a, b, c)" / "Available models: a, b, c" style
+  const parenMatch = /(?:Currently supported|Available models|Supported models)\s*:\s*\(([^)]+)\)/i.exec(trimmed);
+  if (parenMatch) {
+    const ids = parenMatch[1]
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (ids.length > 0) return Array.from(new Set(ids));
+  }
+
+  // 3. Line-oriented model IDs (e.g. `opencode models`, `aider --list-models`)
+  const ids = [];
+  for (const rawLine of trimmed.split(/\r?\n/)) {
+    const line = rawLine.trim().replace(/^[-*•]\s*/, "");
+    if (!line || line.length > 96) continue;
+    if (/^(usage|options|commands|flags|error|warning|models|available|help|version)\b/i.test(line)) continue;
+    if (/\s{2,}/.test(line) && !/^[a-z0-9_.-]+\/[a-z0-9_.:-]+/i.test(line)) continue;
+    const token = line.split(/\s+/)[0].replace(/,$/, "");
+    if (/^[a-z0-9][a-z0-9._:/-]{2,80}$/i.test(token) && /[a-z]/i.test(token) && !token.startsWith("--")) {
+      ids.push(token);
+    }
+  }
+  return Array.from(new Set(ids));
+}
+
+function discoverGenericCliModels(spec) {
+  const check = resolveCommandBinary(spec.binary || "");
+  if (!check.found) return null;
+  const bin = check.path || check.resolved;
+  const useShell = process.platform === "win32" && /\.(cmd|bat)$/i.test(bin);
+
+  const probes = [];
+  if (spec.modelsProbe && Array.isArray(spec.modelsProbe.args) && spec.modelsProbe.args.length > 0) {
+    probes.push({
+      args: spec.modelsProbe.args,
+      pattern: spec.modelsProbe.pattern || "",
+    });
+  } else {
+    probes.push({ args: ["models"], pattern: "" });
+    probes.push({ args: ["--list-models"], pattern: "" });
+  }
+
+  for (const probe of probes) {
+    const res = spawnSync(bin, probe.args, {
+      encoding: "utf8",
+      timeout: 8_000,
+      shell: useShell,
+      windowsHide: true,
+    });
+    if (res.error || res.status !== 0) continue;
+    const ids = parseCliModelsOutput(`${res.stdout || ""}\n${res.stderr || ""}`, probe.pattern);
+    if (ids.length === 0) continue;
+
+    const models = ids.slice(0, 40).map((id) => ({
+      id,
+      name: `${id} (${spec.label || spec.id})`,
+      efforts: Array.isArray(spec.efforts) ? spec.efforts : [],
+      defaultEffort: spec.defaultEffort || "",
+      status: "active",
+    }));
+    return {
+      source: `${path.basename(bin)} ${probe.args.join(" ").trim()} live catalog (${models.length} models)`,
+      defaultModel: models.some((m) => m.id === spec.defaultModel) ? spec.defaultModel : models[0].id,
+      models,
+      pruned: [],
+    };
+  }
+  return null;
+}
+
 export function discoverLocalHarnesses(dataDir) {
   const merged = getMergedTargets(dataDir);
   const userCfg = loadUserConfig(dataDir);
@@ -555,6 +767,7 @@ export function discoverLocalHarnesses(dataDir) {
       type: harness.type,
       binary: foundBinaryName,
       args: harness.args,
+      ...(harness.modelsProbe ? { modelsProbe: harness.modelsProbe } : {}),
       defaultModel: harness.defaultModel,
       defaultEffort: harness.defaultEffort,
       efforts: harness.efforts,
@@ -663,7 +876,9 @@ export async function refreshModelCatalogs(dataDir, { target = "" } = {}) {
     const prevDefault = spec.defaultModel || "";
     let discovery = null;
 
-    if (spec.type === "codex-cli" || id === "codex") {
+    if (spec.type === "antigravity-native" || id === "antigravity") {
+      discovery = discoverAntigravityModels();
+    } else if (spec.type === "codex-cli" || id === "codex") {
       discovery = discoverCodexModels(spec);
     } else if (spec.type === "claude-cli" || id === "claude") {
       discovery = discoverClaudeModels(spec);
@@ -671,6 +886,8 @@ export async function refreshModelCatalogs(dataDir, { target = "" } = {}) {
       discovery = discoverDshModels(spec);
     } else if (id === "codebuddy" || /(?:^|[\\/])(?:codebuddy|cbc)(?:\.cmd|\.exe)?$/i.test(spec.binary || "")) {
       discovery = discoverCodeBuddyModels(spec);
+    } else if (spec.type === "custom-cli") {
+      discovery = discoverGenericCliModels(spec);
     } else if (spec.type === "openai-compat" || spec.type === "anthropic-api") {
       const avail = inspectTargetAvailability(spec);
       if (avail.available) {
@@ -731,7 +948,16 @@ export async function refreshModelCatalogs(dataDir, { target = "" } = {}) {
     totalAddedOrUpdated += addedModels.length;
     totalPruned += prunedList.length + removedExisting.length;
 
-    // Persist updated models & defaultModel into user config if customized or discovered
+    const syncMode = discovery ? "live" : "static-only";
+    const fallbackSource =
+      spec.type === "antigravity-native"
+        ? "Host static preset (no external API; editable in UI)"
+        : spec.type === "openai-compat" || spec.type === "anthropic-api"
+        ? "Skipped (missing API key or unreachable /models)"
+        : "Static preset (CLI has no model-list probe)";
+    const resolvedSource = discovery?.source || fallbackSource;
+
+    // Persist updated models & defaultModel into user config if customized, discovered, or pruned
     if (discovery || migratedFrom || removedExisting.length > 0 || userCfg.targets[id]) {
       const existingApiKey = userCfg.targets[id]?.apiKey;
       saveUserTarget(dataDir, id, {
@@ -739,7 +965,8 @@ export async function refreshModelCatalogs(dataDir, { target = "" } = {}) {
         defaultModel: nextDefault,
         models: nextModels,
         lastCatalogSync: new Date().toISOString(),
-        catalogSource: discovery?.source || "static-sanitized",
+        catalogSource: resolvedSource,
+        catalogSyncMode: syncMode,
         ...(existingApiKey ? { apiKey: "__KEEP__" } : {}),
       });
     }
@@ -748,7 +975,8 @@ export async function refreshModelCatalogs(dataDir, { target = "" } = {}) {
       target: id,
       label: spec.label || id,
       synced: Boolean(discovery),
-      source: discovery?.source || "Built-in active catalog (no retired models)",
+      syncMode,
+      source: resolvedSource,
       defaultModel: nextDefault,
       migratedDefaultFrom: migratedFrom || null,
       activeCount: nextModels.length,
@@ -759,12 +987,17 @@ export async function refreshModelCatalogs(dataDir, { target = "" } = {}) {
     });
   }
 
+  const liveSyncedCount = report.filter((r) => r.synced).length;
+  const staticOnlyCount = report.length - liveSyncedCount;
+
   return {
     ok: true,
     syncedAt: new Date().toISOString(),
     discoveredHarnesses: harnessScan.newlyDiscovered,
     summary: {
       targetsChecked: report.length,
+      liveSyncedCount,
+      staticOnlyCount,
       newlyDiscoveredHarnesses: harnessScan.newlyDiscovered.length,
       newlyAddedModels: totalAddedOrUpdated,
       retiredOrPrunedCount: totalPruned,

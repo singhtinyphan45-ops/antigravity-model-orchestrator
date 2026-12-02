@@ -72,7 +72,7 @@
         </div>
       </div>
       <div class="flex flex-wrap items-center gap-1.5 text-xs">
-        <button onclick="refreshAll()" class="px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)]">
+        <button onclick="refreshAll()" id="btnRefreshAll" class="px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)]">
           ↻ 刷新状态
         </button>
         <button onclick="refreshModelList()" id="btnRefreshModels" class="px-2.5 py-1.5 rounded font-medium bg-[var(--success)] text-white hover:opacity-90">
@@ -310,17 +310,24 @@
     <section id="panel-jobs" class="hidden space-y-3 text-xs">
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div class="p-3 rounded-lg bg-[var(--card)] border border-[var(--border)] space-y-2">
-          <div class="flex items-center justify-between">
-            <span class="font-semibold text-sm">⏳ 后台异步任务队列 (Background Jobs)</span>
-            <button onclick="refreshJobs()" class="px-2 py-1 rounded bg-[var(--background)] border border-[var(--border)]">↻ 刷新队列</button>
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-semibold text-sm">📋 任务队列与执行记录</span>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button onclick="clearFinishedJobsNow()" id="btnClearFinished" class="px-2 py-1 rounded bg-[var(--background)] border border-[var(--border)] hover:border-[var(--error)] text-[var(--muted-foreground)] hover:text-[var(--error)]">🧹 清空已结束</button>
+              <button onclick="refreshJobs()" id="btnRefreshJobs" class="px-2 py-1 rounded bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)]">↻ 刷新队列</button>
+            </div>
           </div>
-          <div id="jobsListArea" class="space-y-2"></div>
+          <div class="text-[11px] text-[var(--muted-foreground)]">点击任意任务卡片，右侧即刻展示该任务的调用耗时分析；删除后两侧同步移除。</div>
+          <div id="jobsStatusBanner" class="hidden text-[11px] px-2.5 py-1.5 rounded border"></div>
+          <div id="jobsListArea" class="space-y-2 max-h-[460px] overflow-y-auto"></div>
         </div>
 
         <div class="p-3 rounded-lg bg-[var(--card)] border border-[var(--border)] space-y-2">
-          <div class="font-semibold text-sm">📈 调用耗时分布与历史记录</div>
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-semibold text-sm">📈 单任务调用耗时分析</span>
+            <select id="historyTaskSelect" onchange="selectUnifiedTask(this.value)" class="max-w-[220px] px-2 py-1 rounded bg-[var(--background)] border border-[var(--border)] font-mono text-[11px]"></select>
+          </div>
           <div id="historyLatencyChart"></div>
-          <div id="historyListArea" class="space-y-2 max-h-96 overflow-y-auto"></div>
         </div>
       </div>
     </section>
@@ -364,6 +371,7 @@
             <option value="custom-cli">自定义本地 CLI</option>
             <option value="codex-cli">Codex CLI</option>
             <option value="claude-cli">Claude CLI</option>
+            <option value="antigravity-native">Antigravity 宿主原生池</option>
           </select>
         </div>
         <div>
@@ -426,18 +434,15 @@
         latency: "宿主原生 (0ms)",
         endpoint: "Antigravity Host / Subagents",
         effortFlag: "宿主模型档位后缀 (-low / -medium / -high / -xhigh)",
-        defaultModel: "gemini-4-argon",
-        defaultEffort: "medium",
+        defaultModel: "gemini-4-neon",
+        defaultEffort: "high",
         efforts: ["low", "medium", "high", "xhigh"],
+        catalogSyncMode: "static-only",
+        catalogSource: "Host static preset (no external API; editable in UI)",
         models: [
-          { id: "gemini-4-argon", name: "Gemini 4 Argon (默认均衡主力)", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
           { id: "gemini-4-neon", name: "Gemini 4 Neon (高阶工程与极限推理)", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
           { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen (深度科学/复杂推理)", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
           { id: "gemini-4-carbon", name: "Gemini 4 Carbon (核心编码主力)", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
-          { id: "gemini-3.8-flash", name: "Gemini 3.8 Flash (极速轻量)", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
-          { id: "gemini-pro-orchestrator-argon", name: "Orchestrator (Argon 编排专项)", efforts: [], defaultEffort: "" },
-          { id: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon 编排专项)", efforts: [], defaultEffort: "" },
-          { id: "gemini-pro-orchestrator", name: "Orchestrator (Carbon 编排专项)", efforts: [], defaultEffort: "" },
           { id: "claude-opus-5-5", name: "Claude Opus 5.5 (Antigravity 内置)", efforts: ["low", "medium", "high"], defaultEffort: "high" },
           { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5 (Antigravity 内置)", efforts: ["low", "medium", "high"], defaultEffort: "medium" },
           { id: "gpt-oss-120b", name: "GPT-OSS 120B (Antigravity 内置)", efforts: ["medium"], defaultEffort: "medium" },
@@ -722,12 +727,19 @@
     async function callTool(name, args = {}) {
       if (state.mode === "mcp-app") {
         const res = await sendMcpRequest("tools/call", { name, arguments: args });
-        if (res?.structuredContent) return res.structuredContent;
-        const text = res?.content?.[0]?.text;
-        if (text) {
-          try { return JSON.parse(text); } catch { return { raw: text }; }
+        let parsed = res;
+        if (res?.structuredContent) {
+          parsed = res.structuredContent;
+        } else {
+          const text = res?.content?.[0]?.text;
+          if (text) {
+            try { parsed = JSON.parse(text); } catch { parsed = { raw: text }; }
+          }
         }
-        return res;
+        if (res?.isError) {
+          throw new Error(parsed?.error || parsed?.raw || `Tool '${name}' failed`);
+        }
+        return parsed;
       } else if (state.mode === "web") {
         const resp = await fetch("/api/tool", {
           method: "POST",
@@ -743,19 +755,51 @@
     }
 
     async function refreshAll() {
+      const btn = document.getElementById("btnRefreshAll");
+      const pill = document.getElementById("syncToastPill");
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = `<span class="spinner"></span> 刷新中...`;
+      }
       if (state.mode === "preview") {
         renderAll();
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "↻ 刷新状态";
+        }
+        if (pill) {
+          pill.textContent = "⚠️ 预览模式（未连接 MCP 后端）";
+        }
         return;
       }
       try {
-        const data = await callTool("open_dashboard", {});
-        applyBackendPayload(data);
-      } catch {
+        let data = null;
         try {
-          const listData = await callTool("list_models", {});
-          applyBackendPayload(listData);
+          data = await callTool("open_dashboard", {});
         } catch {
-          renderAll();
+          data = await callTool("list_models", {});
+        }
+        applyBackendPayload(data);
+        const nowStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+        if (pill) {
+          const readyCount = state.providers.filter((p) => p.available).length;
+          pill.textContent = `✓ 状态已刷新 (${readyCount}/${state.providers.length} 就绪 · ${nowStr})`;
+        }
+        if (btn) {
+          btn.textContent = "✓ 已刷新";
+          setTimeout(() => {
+            btn.disabled = false;
+            btn.textContent = "↻ 刷新状态";
+          }, 1200);
+        }
+      } catch (err) {
+        renderAll();
+        if (pill) {
+          pill.textContent = `⚠️ 刷新失败: ${err?.message || "MCP 通信异常"}`;
+        }
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "↻ 刷新状态";
         }
       }
     }
@@ -819,7 +863,7 @@
         {
           name: "环节 1 · 我 (Gemini) 负责主力编码实现",
           target: "antigravity",
-          model: "gemini-4-argon",
+          model: "gemini-4-neon",
           effort: "high",
           write: true,
           role: "由我 (Antigravity) 亲自在工作区分析代码并完成功能编写与修改",
@@ -883,7 +927,7 @@
           role: "独立完成当前任务并输出结果",
           gateEnabled: false,
           gateReviewerTarget: "antigravity",
-          gateReviewerModel: "gemini-4-argon",
+          gateReviewerModel: "gemini-4-neon",
           gateReviewerEffort: "medium",
           gateCriteria: "",
         }
@@ -1415,6 +1459,16 @@
                   <span class="text-[var(--muted-foreground)]">入口 / 地址:</span>
                   <code class="font-mono text-[10.5px] truncate max-w-[220px]">${escapeHtml(p.endpoint || p.binary || p.baseUrl || "-")}</code>
                 </div>
+                <div class="flex justify-between gap-2">
+                  <span class="text-[var(--muted-foreground)]">目录同步状态:</span>
+                  <span class="font-mono text-[10.5px] truncate max-w-[220px] ${p.catalogSyncMode === "live" ? "text-[var(--success)]" : "text-[var(--muted-foreground)]"}" title="${escapeHtml((p.catalogSource || "") + (p.lastCatalogSync ? " · " + p.lastCatalogSync : ""))}">
+                    ${p.catalogSyncMode === "live"
+                      ? `🔄 实时同步 (${escapeHtml(p.catalogSource || "live")})`
+                      : p.type === "antigravity-native"
+                      ? "📌 宿主静态清单 (点⚙️可手动改)"
+                      : `📌 静态预设 (${escapeHtml(p.catalogSource || "无在线目录接口")})`}
+                  </span>
+                </div>
               </div>
 
               <div>
@@ -1462,7 +1516,7 @@
               <div class="flex items-center justify-between pt-1.5 border-t border-[var(--border)]">
                 <div class="flex gap-1.5">
                   <button onclick="pingSingle('${escapeHtml(p.id)}')" class="px-2 py-1 rounded bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)]">⚡ 测试</button>
-                  ${p.id !== "antigravity" ? `<button onclick="openConfigModal('${escapeHtml(p.id)}')" class="px-2 py-1 rounded bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)]">⚙️ 配置</button>` : ""}
+                  <button onclick="openConfigModal('${escapeHtml(p.id)}')" class="px-2 py-1 rounded bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)]">⚙️ 配置</button>
                 </div>
                 <button onclick="selectModelForStage('${escapeHtml(p.id)}', '${escapeHtml(p.defaultModel)}', '${escapeHtml(p.defaultEffort || "")}')" class="px-2.5 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-medium">
                   用于任务 →
@@ -1494,11 +1548,14 @@
         const res = await callTool("refresh_models", {});
         applyBackendPayload(res);
         const newlyFound = Array.isArray(res?.discoveredHarnesses) ? res.discoveredHarnesses : [];
+        const sum = res?.summary || {};
         if (pill) {
           pill.className = "text-[11px] px-2 py-0.5 rounded-full bg-[var(--background)] border border-[var(--border)] text-[var(--success)]";
-          pill.textContent = newlyFound.length > 0
-            ? `✓ 新发现本地 Harness: ${newlyFound.map((h) => h.id).join(", ")} · 模型已更新`
-            : "✓ 模型与本地 Harness 已扫描更新";
+          const parts = [];
+          if (newlyFound.length > 0) parts.push(`新发现: ${newlyFound.map((h) => h.id).join(", ")}`);
+          if (sum.liveSyncedCount !== undefined) parts.push(`实时同步 ${sum.liveSyncedCount} 个 / 静态 ${sum.staticOnlyCount || 0} 个`);
+          if (sum.retiredOrPrunedCount > 0) parts.push(`清理退役 ${sum.retiredOrPrunedCount} 项`);
+          pill.textContent = parts.length ? `✓ ${parts.join(" · ")}` : "✓ 模型与本地 Harness 已扫描更新";
         }
       } catch (err) {
         const isPreview = err?.message === "PREVIEW_ONLY" || state.mode === "preview";
@@ -1774,18 +1831,42 @@
     }
 
     // =========================================================================
-    // Background Jobs & Call History Observability
+    // Unified Task Queue & Single-Task Latency Analysis
     // =========================================================================
     async function refreshJobs() {
-      if (state.mode === "preview") return;
+      const btn = document.getElementById("btnRefreshJobs");
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = `<span class="spinner"></span> 刷新中...`;
+      }
+      if (state.mode === "preview") {
+        renderJobsAndHistory();
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "↻ 刷新队列";
+        }
+        return;
+      }
       try {
         const res = await callTool("job_status", {});
-        if (Array.isArray(res.jobs)) {
-          state.jobs = res.jobs;
-          renderJobsAndHistory();
+        if (Array.isArray(res?.jobs)) state.jobs = res.jobs;
+        if (Array.isArray(res?.history)) state.history = res.history;
+        renderJobsAndHistory();
+        if (btn) {
+          btn.textContent = `✓ 已刷新 (${getUnifiedTasks().length})`;
+          setTimeout(() => {
+            btn.disabled = false;
+            btn.textContent = "↻ 刷新队列";
+          }, 1200);
         }
-      } catch {
-        // ignore
+      } catch (err) {
+        if (btn) {
+          btn.textContent = "⚠️ 刷新失败";
+          setTimeout(() => {
+            btn.disabled = false;
+            btn.textContent = "↻ 刷新队列";
+          }, 1500);
+        }
       }
     }
 
@@ -1814,79 +1895,310 @@
       }
     }
 
-    function renderJobsAndHistory() {
-      const runningCount = state.jobs.filter((j) => j.status === "running").length;
-      document.getElementById("navBadgeJobs").textContent = String(runningCount || state.jobs.length);
+    function setJobsBanner(msg, type = "info") {
+      const el = document.getElementById("jobsStatusBanner");
+      if (!el) return;
+      if (!msg) {
+        el.className = "hidden";
+        el.textContent = "";
+        return;
+      }
+      const cls =
+        type === "error"
+          ? "text-[11px] px-2.5 py-1.5 rounded border border-[var(--error)] text-[var(--error)] bg-[var(--background)]"
+          : type === "success"
+          ? "text-[11px] px-2.5 py-1.5 rounded border border-[var(--success)] text-[var(--success)] bg-[var(--background)]"
+          : "text-[11px] px-2.5 py-1.5 rounded border border-[var(--border)] text-[var(--muted-foreground)] bg-[var(--background)]";
+      el.className = cls;
+      el.textContent = msg;
+    }
 
-      const jobsBox = document.getElementById("jobsListArea");
-      if (!state.jobs.length) {
-        jobsBox.innerHTML = `<div class="p-4 text-center text-[var(--muted-foreground)] border border-dashed border-[var(--border)] rounded">暂无后台任务记录。勾选 background: true 启动的任务将在此实时追踪。</div>`;
-      } else {
-        jobsBox.innerHTML = state.jobs
-          .map(
-            (j) => `
-          <div class="p-2.5 rounded bg-[var(--background)] border border-[var(--border)] space-y-1">
-            <div class="flex items-center justify-between">
-              <span class="font-mono font-semibold">${escapeHtml(j.jobId)} · ${escapeHtml(j.target)}</span>
-              <span class="px-1.5 py-0.5 rounded font-mono text-[10.5px] ${
-                j.status === "completed" ? "text-[var(--success)]" : j.status === "running" ? "text-[var(--warning)]" : "text-[var(--error)]"
-              }">${escapeHtml(j.status)}</span>
-            </div>
-            <div class="text-[var(--muted-foreground)] truncate">${escapeHtml(j.promptPreview || "")}</div>
-            <div class="flex items-center justify-between pt-1">
-              <span class="text-[10.5px] text-[var(--muted-foreground)]">${escapeHtml(j.createdAt || "")}</span>
-              <div class="flex gap-1.5">
-                <button onclick="viewJobDetail('${escapeHtml(j.jobId)}')" class="px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--border)]">查看输出</button>
-                ${j.status === "running" ? `<button onclick="cancelRunningJob('${escapeHtml(j.jobId)}')" class="px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--error)] text-[var(--error)]">取消</button>` : ""}
-              </div>
-            </div>
-          </div>
-        `
-          )
-          .join("");
+    async function deleteUnifiedTask(uid) {
+      const task = getUnifiedTasks().find((t) => t.uid === uid);
+      if (!task) return;
+      if (state.mode === "preview") {
+        setJobsBanner("⚠️ 当前为预览模式，未连接 MCP 后端，无法删除磁盘记录。", "error");
+        return;
+      }
+      const payload = {};
+      if (task.jobId) payload.jobId = task.jobId;
+      if (task.historyId) payload.historyId = task.historyId;
+      try {
+        const res = await callTool("job_delete", payload);
+        if (res?.ok === false || (payload.historyId && !Array.isArray(res?.history))) {
+          const reason =
+            res?.error ||
+            "当前运行的 MCP Server 还是旧版本进程（不支持删除历史记录），请先重启/重载 MCP Server 后再试。";
+          setJobsBanner(`❌ 删除未生效：${reason}`, "error");
+          return;
+        }
+        if (Array.isArray(res?.jobs)) state.jobs = res.jobs;
+        if (Array.isArray(res?.history)) state.history = res.history;
+        if (state.selectedTaskUid === uid) state.selectedTaskUid = "";
+        setJobsBanner("✓ 已从磁盘永久删除该任务记录", "success");
+        renderJobsAndHistory();
+      } catch (err) {
+        setJobsBanner(`❌ 删除失败：${err?.message || "MCP 通信异常"}（若刚更新插件，请重启 MCP Server）`, "error");
+      }
+    }
+
+    async function clearFinishedJobsNow() {
+      const btn = document.getElementById("btnClearFinished");
+      if (state.mode === "preview") {
+        setJobsBanner("⚠️ 当前为预览模式，未连接 MCP 后端，无法清空磁盘记录。", "error");
+        return;
+      }
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = `<span class="spinner"></span> 清理中...`;
+      }
+      try {
+        const res = await callTool("job_delete", { clearFinished: true });
+        if (res?.ok === false || !Array.isArray(res?.history)) {
+          const reason =
+            res?.error ||
+            "当前运行的 MCP Server 还是旧版本进程，请先重启/重载 MCP Server 后再试。";
+          setJobsBanner(`❌ 清空未生效：${reason}`, "error");
+          return;
+        }
+        if (Array.isArray(res?.jobs)) state.jobs = res.jobs;
+        if (Array.isArray(res?.history)) state.history = res.history;
+        state.selectedTaskUid = "";
+        setJobsBanner("✓ 已永久清空所有已结束任务记录", "success");
+        renderJobsAndHistory();
+      } catch (err) {
+        setJobsBanner(`❌ 清空失败：${err?.message || "MCP 通信异常"}（若刚更新插件，请重启 MCP Server）`, "error");
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "🧹 清空已结束";
+        }
+      }
+    }
+
+    function formatDurationHuman(ms) {
+      const n = Number(ms) || 0;
+      if (n < 1000) return `${n} ms`;
+      return `${(n / 1000).toFixed(2)} s (${n} ms)`;
+    }
+
+    function selectUnifiedTask(uid) {
+      state.selectedTaskUid = uid;
+      renderJobsAndHistory();
+    }
+
+    function getHistoryBreakdown(h) {
+      if (Array.isArray(h.breakdown) && h.breakdown.length > 0) {
+        return h.breakdown;
+      }
+      if (Array.isArray(h.councilResults) && h.councilResults.length > 0) {
+        return h.councilResults.map((r) => ({
+          label: `${r.target} (${r.model || "default"})`,
+          target: r.target,
+          model: r.model || "",
+          durationMs: r.durationMs || 0,
+          ok: Boolean(r.ok),
+        }));
+      }
+      return [
+        {
+          label: `${h.target || "unknown"} (${h.action || "task"})`,
+          target: h.target || "",
+          model: h.model || "",
+          durationMs: h.durationMs || 0,
+          ok: h.ok !== false,
+        },
+      ];
+    }
+
+    function getUnifiedTasks() {
+      const tasks = [];
+      const matchedHistoryIds = new Set();
+
+      for (const j of state.jobs || []) {
+        // Pair a finished background job with its corresponding history entry if timestamps/prompts match closely
+        const jTime = Date.parse(j.finishedAt || j.createdAt || "") || 0;
+        const pairedHist = (state.history || []).find((h) => {
+          if (matchedHistoryIds.has(h.id)) return false;
+          const hTime = Date.parse(h.timestamp || "") || 0;
+          const sameAction = !j.action || h.action === j.action;
+          const closeInTime = jTime && hTime && Math.abs(hTime - jTime) < 15000;
+          const samePrompt = j.promptPreview && h.prompt && h.prompt.startsWith(j.promptPreview.slice(0, 40));
+          return sameAction && (closeInTime || samePrompt);
+        });
+        if (pairedHist) matchedHistoryIds.add(pairedHist.id);
+
+        const durMs =
+          pairedHist?.durationMs ??
+          (j.finishedAt && j.createdAt ? Math.max(0, Date.parse(j.finishedAt) - Date.parse(j.createdAt)) : 0);
+
+        tasks.push({
+          uid: `job:${j.jobId}`,
+          kind: "job",
+          jobId: j.jobId,
+          historyId: pairedHist?.id || "",
+          action: j.action || pairedHist?.action || "delegate",
+          target: pairedHist?.target || j.target || "-",
+          model: pairedHist?.model || j.model || "",
+          status: j.status || (pairedHist?.ok === false ? "failed" : "completed"),
+          ok: j.status === "completed" || (j.status !== "failed" && j.status !== "cancelled" && pairedHist?.ok !== false),
+          prompt: pairedHist?.prompt || j.promptPreview || "",
+          outputPreview: pairedHist?.outputPreview || "",
+          timestamp: j.createdAt || pairedHist?.timestamp || "",
+          durationMs: durMs,
+          breakdown: pairedHist
+            ? getHistoryBreakdown(pairedHist)
+            : [
+                {
+                  label: `${j.target || "job"} (${j.action || "background"})`,
+                  target: j.target || "",
+                  model: j.model || "",
+                  durationMs: durMs,
+                  ok: j.status !== "failed" && j.status !== "cancelled",
+                  note: j.status,
+                },
+              ],
+        });
       }
 
-      const histBox = document.getElementById("historyListArea");
+      for (const h of state.history || []) {
+        if (matchedHistoryIds.has(h.id)) continue;
+        tasks.push({
+          uid: `hist:${h.id}`,
+          kind: "history",
+          jobId: "",
+          historyId: h.id,
+          action: h.action || "delegate",
+          target: h.target || "-",
+          model: h.model || "",
+          status: h.ok === false ? "failed" : "completed",
+          ok: h.ok !== false,
+          prompt: h.prompt || "",
+          outputPreview: h.outputPreview || "",
+          timestamp: h.timestamp || "",
+          durationMs: h.durationMs || 0,
+          breakdown: getHistoryBreakdown(h),
+        });
+      }
+
+      tasks.sort((a, b) => {
+        if (a.status === "running" && b.status !== "running") return -1;
+        if (b.status === "running" && a.status !== "running") return 1;
+        return (Date.parse(b.timestamp || "") || 0) - (Date.parse(a.timestamp || "") || 0);
+      });
+      return tasks;
+    }
+
+    function renderJobsAndHistory() {
+      const tasks = getUnifiedTasks();
+      const runningCount = tasks.filter((t) => t.status === "running").length;
+      document.getElementById("navBadgeJobs").textContent = String(runningCount || tasks.length);
+
+      const jobsBox = document.getElementById("jobsListArea");
       const chartBox = document.getElementById("historyLatencyChart");
-      if (!state.history.length) {
-        chartBox.innerHTML = "";
-        histBox.innerHTML = `<div class="p-4 text-center text-[var(--muted-foreground)] border border-dashed border-[var(--border)] rounded">暂无历史调用记录。</div>`;
+      const selectEl = document.getElementById("historyTaskSelect");
+
+      if (!tasks.length) {
+        jobsBox.innerHTML = `<div class="p-4 text-center text-[var(--muted-foreground)] border border-dashed border-[var(--border)] rounded">暂无任务记录。执行任意任务（同步或后台）后将统一显示在此处。</div>`;
+        if (selectEl) selectEl.innerHTML = `<option value="">暂无任务</option>`;
+        chartBox.innerHTML = `<div class="p-4 text-center text-[var(--muted-foreground)] border border-dashed border-[var(--border)] rounded">在左侧选择一个任务以查看其调用耗时分布。</div>`;
         return;
       }
 
-      const recent = state.history.slice(0, 6);
-      const maxDur = Math.max(...recent.map((h) => h.durationMs || 1), 1);
-      chartBox.innerHTML = `
-        <div class="p-2 rounded bg-[var(--background)] border border-[var(--border)] space-y-1">
-          ${recent
-            .map((h) => {
-              const pct = Math.max(5, Math.round(((h.durationMs || 0) / maxDur) * 100));
-              return `
-                <div class="grid grid-cols-12 gap-2 items-center text-[11px]">
-                  <span class="col-span-4 truncate font-mono">${escapeHtml(h.target)} (${escapeHtml(h.action)})</span>
-                  <div class="col-span-6 h-2 rounded bg-[var(--card)] overflow-hidden"><div class="h-full bg-[var(--primary)]" style="width:${pct}%"></div></div>
-                  <span class="col-span-2 font-mono text-right">${h.durationMs || 0} ms</span>
+      const selected = tasks.find((t) => t.uid === state.selectedTaskUid) || tasks[0];
+      state.selectedTaskUid = selected.uid;
+
+      jobsBox.innerHTML = tasks
+        .map((t) => {
+          const isSel = t.uid === selected.uid;
+          const badgeClass =
+            t.status === "completed"
+              ? "text-[var(--success)]"
+              : t.status === "running"
+              ? "text-[var(--warning)]"
+              : "text-[var(--error)]";
+          return `
+            <div onclick="selectUnifiedTask('${escapeHtml(t.uid)}')" class="p-2.5 rounded bg-[var(--background)] border cursor-pointer transition-colors space-y-1 ${
+              isSel ? "border-[var(--primary)] ring-1 ring-[var(--primary)]" : "border-[var(--border)] hover:border-[var(--primary)]"
+            }">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-mono font-semibold truncate text-[11px]">
+                  ${t.kind === "job" ? "⏳" : "⚡"} ${escapeHtml(t.target)} · ${escapeHtml(t.action)}
+                </span>
+                <span class="px-1.5 py-0.5 rounded font-mono text-[10.5px] shrink-0 ${badgeClass}">${escapeHtml(t.status)}</span>
+              </div>
+              <div class="text-[11px] text-[var(--muted-foreground)] truncate">${escapeHtml(t.prompt || "(无提示词)")}</div>
+              <div class="flex items-center justify-between pt-1 gap-2">
+                <span class="text-[10.5px] font-mono text-[var(--muted-foreground)] truncate">
+                  ${t.status === "running" ? "运行中..." : escapeHtml(formatDurationHuman(t.durationMs))} · ${escapeHtml((t.timestamp || "").replace("T", " ").slice(0, 19))}
+                </span>
+                <div class="flex gap-1.5 shrink-0" onclick="event.stopPropagation()">
+                  ${t.jobId ? `<button onclick="viewJobDetail('${escapeHtml(t.jobId)}')" class="px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] hover:border-[var(--primary)]">输出</button>` : ""}
+                  ${t.jobId && t.status === "running" ? `<button onclick="cancelRunningJob('${escapeHtml(t.jobId)}')" class="px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--warning)] text-[var(--warning)]">取消</button>` : ""}
+                  <button onclick="deleteUnifiedTask('${escapeHtml(t.uid)}')" class="px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] hover:border-[var(--error)] text-[var(--error)]">🗑️ 删除</button>
                 </div>
-              `;
-            })
-            .join("")}
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+
+      if (selectEl) {
+        selectEl.innerHTML = tasks
+          .map((t, i) => {
+            const label = `#${i + 1} [${t.action}] ${String(t.prompt || t.target || t.uid).slice(0, 22)}`;
+            return `<option value="${escapeHtml(t.uid)}" ${t.uid === selected.uid ? "selected" : ""}>${escapeHtml(label)}</option>`;
+          })
+          .join("");
+      }
+
+      const items = selected.breakdown || [];
+      const totalMs = Math.max(selected.durationMs || items.reduce((acc, it) => acc + (it.durationMs || 0), 0), 1);
+      const maxItemMs = Math.max(...items.map((it) => it.durationMs || 0), 1);
+
+      chartBox.innerHTML = `
+        <div class="p-3 rounded bg-[var(--background)] border border-[var(--primary)] space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <div class="font-semibold text-xs truncate">
+              ${selected.status === "running" ? "⏳" : selected.ok ? "✅" : "❌"} <span class="font-mono text-[var(--primary)]">${escapeHtml(selected.action)}</span> · ${escapeHtml(selected.target)}
+            </div>
+            <span class="font-mono text-xs font-semibold shrink-0">${selected.status === "running" ? "运行中..." : escapeHtml(formatDurationHuman(selected.durationMs))}</span>
+          </div>
+          <div class="text-[11px] text-[var(--muted-foreground)] break-words">
+            <span class="font-semibold text-[var(--foreground)]">任务内容：</span>${escapeHtml(selected.prompt || "(无提示词)")}
+          </div>
+          <div class="space-y-2 pt-1.5 border-t border-[var(--border)]">
+            <div class="text-[11px] font-medium text-[var(--muted-foreground)]">阶段 / 模型耗时拆解：</div>
+            ${items
+              .map((it) => {
+                const dur = it.durationMs || 0;
+                const barPct = Math.max(6, Math.round((dur / maxItemMs) * 100));
+                const sharePct = Math.min(100, Math.round((dur / totalMs) * 100));
+                return `
+                  <div class="space-y-0.5">
+                    <div class="flex items-center justify-between text-[11px] font-mono">
+                      <span class="truncate max-w-[65%]" title="${escapeHtml(it.label)}">${it.ok === false ? "⚠️ " : "● "}${escapeHtml(it.label)}${it.note ? ` [${escapeHtml(it.note)}]` : ""}</span>
+                      <span>${escapeHtml(formatDurationHuman(dur))} · ${sharePct}%</span>
+                    </div>
+                    <div class="w-full h-2.5 rounded bg-[var(--card)] overflow-hidden">
+                      <div class="h-full ${it.ok === false ? "bg-[var(--error)]" : "bg-[var(--primary)]"}" style="width:${barPct}%"></div>
+                    </div>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+          ${
+            selected.outputPreview
+              ? `<div class="p-2 rounded bg-[var(--card)] border border-[var(--border)] text-[11px] text-[var(--muted-foreground)] break-words"><span class="font-semibold text-[var(--foreground)]">结果摘要：</span>${escapeHtml(selected.outputPreview)}</div>`
+              : ""
+          }
+          <div class="flex justify-between text-[10.5px] text-[var(--muted-foreground)] pt-1 border-t border-[var(--border)]">
+            <span>时间：${escapeHtml((selected.timestamp || "-").replace("T", " ").slice(0, 19))}</span>
+            <span>结果：${escapeHtml(selected.model || selected.status)}</span>
+          </div>
         </div>
       `;
-
-      histBox.innerHTML = state.history
-        .slice(0, 12)
-        .map(
-          (h) => `
-          <div class="p-2 rounded bg-[var(--background)] border border-[var(--border)] space-y-0.5">
-            <div class="flex justify-between font-mono text-[11px]">
-              <span class="text-[var(--primary)] font-semibold">${escapeHtml(h.target)} · ${escapeHtml(h.action)}</span>
-              <span>${h.durationMs || 0} ms</span>
-            </div>
-            <div class="text-[11px] text-[var(--muted-foreground)] truncate">${escapeHtml(h.prompt || "")}</div>
-          </div>
-        `
-        )
-        .join("");
     }
 
     // =========================================================================
@@ -1969,15 +2281,19 @@
         .map((m) => ({ id: m, name: m, efforts: ["low", "medium", "high"] }));
 
       const isCli = type.endsWith("-cli");
+      const isNative = type === "antigravity-native";
+      const existing = state.providers.find((x) => x.id === id);
       const payload = {
         id,
         label,
         type,
         defaultModel,
-        ...(isCli ? { binary: urlOrBin } : { baseUrl: urlOrBin }),
-        apiKeyEnv,
-        apiKey: rawKey ? rawKey : "__KEEP__",
-        requireApiKey: Boolean(apiKeyEnv || rawKey),
+        ...(isNative ? {} : isCli ? { binary: urlOrBin } : { baseUrl: urlOrBin }),
+        ...(isNative ? { requireApiKey: false } : {
+          apiKeyEnv,
+          ...(rawKey ? { apiKey: rawKey } : existing?.hasSavedKey ? { apiKey: "__KEEP__" } : {}),
+          requireApiKey: Boolean(apiKeyEnv || rawKey || existing?.hasSavedKey),
+        }),
         models: models.length ? models : [{ id: defaultModel, name: defaultModel, efforts: ["low", "medium", "high"] }],
       };
 

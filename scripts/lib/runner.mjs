@@ -595,8 +595,9 @@ export async function executeTarget(dataDir, opts) {
   }
 
   if (recordHistory && opts.action !== "council_member") {
+    const actionName = opts.mode === "review" ? "review" : "delegate";
     appendHistory(dataDir, {
-      action: opts.mode === "review" ? "review" : "delegate",
+      action: actionName,
       target: res.target,
       model: res.model,
       prompt: String(opts.prompt || "").slice(0, 500),
@@ -606,6 +607,15 @@ export async function executeTarget(dataDir, opts) {
       outputPreview: String(res.output || res.error || "").slice(0, 600),
       fullOutput: String(res.output || "").slice(0, 12000),
       error: res.error || "",
+      breakdown: [
+        {
+          label: `${res.target} (${res.model || actionName})`,
+          target: res.target,
+          model: res.model || "",
+          durationMs: res.durationMs || 0,
+          ok: Boolean(res.ok),
+        },
+      ],
     });
   }
 
@@ -747,6 +757,13 @@ export async function runCouncil(dataDir, opts) {
     durationMs: summary.durationMs,
     outputPreview: settled.map((s) => `[${s.target}] ${(s.output || s.error || "").slice(0, 140)}`).join(" | "),
     councilResults: settled,
+    breakdown: settled.map((s) => ({
+      label: `${s.target} (${s.model || "default"})`,
+      target: s.target,
+      model: s.model || "",
+      durationMs: s.durationMs || 0,
+      ok: Boolean(s.ok),
+    })),
   });
 
   return summary;
@@ -779,7 +796,7 @@ export async function runPipeline(dataDir, opts) {
       {
         name: "环节 1 · 我 (Antigravity) 主力架构与编写代码",
         target: "antigravity",
-        model: "gemini-4-argon",
+        model: "gemini-4-neon",
         role: "由我 (Antigravity 主控 Agent) 直接在工作区分析需求并编写/修改代码。",
         mode: "task",
         write: true,
@@ -1113,7 +1130,7 @@ export async function runPipeline(dataDir, opts) {
         lastExecRes = {
           ok: true,
           target: "antigravity",
-          model: current.model || "gemini-4-argon",
+          model: current.model || "gemini-4-neon",
           durationMs: 0,
           output:
             current.antigravityOutput ||
@@ -1214,6 +1231,33 @@ export async function runPipeline(dataDir, opts) {
     stages: stageResults,
   };
 
+  const breakdown = [];
+  for (const s of stageResults) {
+    const attempts = Array.isArray(s.attempts) ? s.attempts : [];
+    if (attempts.length > 0) {
+      attempts.forEach((a, aIdx) => {
+        const suffix = attempts.length > 1 ? ` · 第${aIdx + 1}次` : "";
+        breakdown.push({
+          label: `${s.name || s.target}${suffix}`,
+          target: s.target,
+          model: s.model || "",
+          durationMs: a.durationMs || 0,
+          ok: Boolean(a.ok),
+          note: a.gate?.verdict ? `Gate: ${a.gate.verdict}` : "",
+        });
+      });
+    } else {
+      breakdown.push({
+        label: s.name || s.target,
+        target: s.target,
+        model: s.model || "",
+        durationMs: s.durationMs || 0,
+        ok: Boolean(s.ok),
+        note: s.gateVerdict || "",
+      });
+    }
+  }
+
   appendHistory(dataDir, {
     action: "pipeline",
     target: stageResults
@@ -1228,6 +1272,7 @@ export async function runPipeline(dataDir, opts) {
       stageResults
         .map((s) => `[${s.name} ✅] ${(s.output || "").slice(0, 90)}`)
         .join(" ==> "),
+    breakdown,
   });
 
   return summary;

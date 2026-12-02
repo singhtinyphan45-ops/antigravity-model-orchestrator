@@ -3,6 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  clearHistory,
+  deleteHistoryEntry,
   deleteUserTarget,
   getConfigPath,
   listTargetsWithStatus,
@@ -20,6 +22,8 @@ import {
 import { refreshModelCatalogs } from "./lib/catalog.mjs";
 import {
   cancelJob,
+  clearFinishedJobs,
+  deleteJob,
   getJobResult,
   getJobStatus,
   listJobs,
@@ -386,6 +390,21 @@ const TOOLS = [
     },
     _meta: APP_VISIBLE_META,
   },
+  {
+    name: "job_delete",
+    title: "Delete Background Job or History Entry",
+    description: "Delete a background job record and/or history entry, or clear all finished tasks when clearFinished is true.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        jobId: { type: "string", description: "Background job ID to delete." },
+        historyId: { type: "string", description: "History entry ID to delete." },
+        clearFinished: { type: "boolean", description: "If true, delete all non-running background jobs and history records." },
+      },
+      additionalProperties: false,
+    },
+    _meta: APP_VISIBLE_META,
+  },
 ];
 
 export async function handleToolCall(name, args = {}, dataDir = DATA_DIR) {
@@ -458,7 +477,12 @@ export async function handleToolCall(name, args = {}, dataDir = DATA_DIR) {
       return runPipeline(dataDir, payload);
     }
     case "job_status": {
-      if (!args.jobId) return { jobs: listJobs(dataDir) };
+      if (!args.jobId) {
+        return {
+          jobs: listJobs(dataDir, 20),
+          history: loadHistory(dataDir, 25),
+        };
+      }
       return getJobStatus(dataDir, args.jobId);
     }
     case "job_result": {
@@ -466,6 +490,31 @@ export async function handleToolCall(name, args = {}, dataDir = DATA_DIR) {
     }
     case "job_cancel": {
       return cancelJob(dataDir, args.jobId);
+    }
+    case "job_delete": {
+      let jobRes = null;
+      let histRes = null;
+      if (args.clearFinished) {
+        jobRes = clearFinishedJobs(dataDir);
+        histRes = clearHistory(dataDir);
+      } else {
+        if (args.jobId) jobRes = deleteJob(dataDir, args.jobId);
+        if (args.historyId) histRes = deleteHistoryEntry(dataDir, args.historyId);
+      }
+      const deletedAny = Boolean(
+        args.clearFinished ||
+        jobRes?.deleted ||
+        histRes?.deleted
+      );
+      const errMsg = jobRes?.error || histRes?.error || (!deletedAny ? "No matching job or history entry deleted." : "");
+      return {
+        ok: deletedAny && !errMsg,
+        error: errMsg || undefined,
+        jobResult: jobRes,
+        historyResult: histRes,
+        jobs: listJobs(dataDir, 20),
+        history: loadHistory(dataDir, 25),
+      };
     }
     default:
       throw new Error(`Unknown tool: ${name}`);
