@@ -9,9 +9,40 @@ import {
   resolveApiKey,
   resolveCommandBinary,
 } from "./config.mjs";
+import { appendLiveLog, beginLiveRun, finishLiveRun } from "./jobs.mjs";
 
 const DEFAULT_TIMEOUT_MS = 180_000;
 const MAX_DIFF_CHARS = 48_000;
+
+const PERMISSION_BLOCK_PATTERNS = [
+  /SetNamedSecurityInfoW\s+failed/i,
+  /grantWrite\([^)]+\)/i,
+  /\bWin32\s*5\b/i,
+  /\bEPERM\b[^\n]*operation not permitted/i,
+  /\bEACCES\b[^\n]*permission denied/i,
+  /requires?\s+(?:user\s+)?approval|waiting\s+for\s+approval/i,
+  /Shell\s*在启动前即失败|权限\/Sandbox\s*初始化问题|切换到「?完全权限」?/,
+];
+
+export function detectPermissionBlock(output = "", error = "") {
+  const combined = `${error || ""}\n${output || ""}`;
+  if (!combined.trim()) return null;
+  for (const re of PERMISSION_BLOCK_PATTERNS) {
+    if (re.test(combined)) {
+      const matchedLine =
+        combined
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .find((l) => re.test(l)) || "";
+      return {
+        reason: matchedLine.slice(0, 220),
+        suggestion:
+          "外部 CLI 在无头模式下无法弹窗申请电脑权限；建议由主控 Agent (Antigravity) 代跑测试/构建命令，或由用户在本地终端授权后重试。",
+      };
+    }
+  }
+  return null;
+}
 
 export function collectGitContext(cwd, { base = "", files = [], maxChars = MAX_DIFF_CHARS } = {}) {
   const workDir = cwd || process.cwd();
@@ -65,20 +96,33 @@ export function collectGitContext(cwd, { base = "", files = [], maxChars = MAX_D
   };
 }
 
-function runSubprocess(binary, args, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, stdinText = "", extraEnv = {} } = {}) {
+function runSubprocess(binary, args, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, stdinText = "", extraEnv = {}, liveCtx = null } = {}) {
   return new Promise((resolve) => {
     const start = Date.now();
     const resolved = resolveCommandBinary(binary);
     const execBin = resolved.found ? resolved.resolved : binary;
     const useShell = process.platform === "win32" && /\.(cmd|bat)$/i.test(execBin);
+    const runCwd = cwd && fs.existsSync(cwd) ? cwd : process.cwd();
 
     const child = spawn(execBin, args, {
-      cwd: cwd && fs.existsSync(cwd) ? cwd : process.cwd(),
+      cwd: runCwd,
       env: { ...process.env, ...(extraEnv || {}) },
       stdio: ["pipe", "pipe", "pipe"],
       shell: useShell,
       windowsHide: true,
     });
+
+    const liveRunId =
+      liveCtx && liveCtx.dataDir
+        ? beginLiveRun(liveCtx.dataDir, {
+            target: liveCtx.target || binary,
+            model: liveCtx.model || "",
+            action: liveCtx.action || "delegate",
+            prompt: liveCtx.prompt || "",
+            cwd: runCwd,
+            pid: child.pid || null,
+          })
+        : "";
 
     let stdout = "";
     let stderr = "";
@@ -91,14 +135,19 @@ function runSubprocess(binary, args, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, stdi
     }, timeoutMs);
 
     child.stdout.on("data", (chunk) => {
-      stdout += chunk.toString("utf8");
+      const text = chunk.toString("utf8");
+      stdout += text;
+      if (liveRunId) appendLiveLog(liveCtx.dataDir, liveRunId, text, "stdout");
     });
     child.stderr.on("data", (chunk) => {
-      stderr += chunk.toString("utf8");
+      const text = chunk.toString("utf8");
+      stderr += text;
+      if (liveRunId) appendLiveLog(liveCtx.dataDir, liveRunId, text, "stderr");
     });
 
     child.on("error", (err) => {
       clearTimeout(timer);
+      if (liveRunId) finishLiveRun(liveCtx.dataDir, liveRunId, { ok: false, exitCode: -1, error: err.message, timedOut });
       resolve({
         ok: false,
         exitCode: -1,
@@ -106,18 +155,22 @@ function runSubprocess(binary, args, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, stdi
         stderr: `${stderr}\n${err.message}`.trim(),
         durationMs: Date.now() - start,
         timedOut,
+        liveRunId,
       });
     });
 
     child.on("close", (code) => {
       clearTimeout(timer);
+      const ok = !timedOut && code === 0;
+      if (liveRunId) finishLiveRun(liveCtx.dataDir, liveRunId, { ok, exitCode: code ?? -1, error: ok ? "" : stderr.slice(0, 300), timedOut });
       resolve({
-        ok: !timedOut && code === 0,
+        ok,
         exitCode: code ?? -1,
         stdout: stdout.trim(),
         stderr: stderr.trim(),
         durationMs: Date.now() - start,
         timedOut,
+        liveRunId,
       });
     });
 
@@ -169,6 +222,9 @@ async function runCodexCli(spec, opts) {
     timeoutMs,
     stdinText: mode === "review" ? "" : prompt,
     extraEnv: spec.env,
+    liveCtx: opts._dataDir
+      ? { dataDir: opts._dataDir, target: spec.id, model: chosenModel || "codex-default", action: mode || opts.action || "delegate", prompt }
+      : null,
   });
   let output = res.stdout;
   if (fs.existsSync(tmpOut)) {
@@ -212,6 +268,9 @@ async function runClaudeCli(spec, opts) {
     timeoutMs,
     stdinText: prompt,
     extraEnv: spec.env,
+    liveCtx: opts._dataDir
+      ? { dataDir: opts._dataDir, target: spec.id, model: chosenModel || "claude-default", action: opts.mode || opts.action || "delegate", prompt }
+      : null,
   });
   return {
     ok: res.ok,
@@ -244,6 +303,9 @@ async function runCustomCli(spec, opts) {
       timeoutMs,
       stdinText: prompt,
       extraEnv: spec.env,
+      liveCtx: opts._dataDir
+        ? { dataDir: opts._dataDir, target: spec.id, model: chosenModel, action: opts.mode || opts.action || "delegate", prompt }
+        : null,
     });
     return {
       ok: res.ok,
@@ -298,6 +360,9 @@ async function runCustomCli(spec, opts) {
     timeoutMs,
     stdinText: injectedPrompt ? "" : fullPrompt,
     extraEnv: spec.env,
+    liveCtx: opts._dataDir
+      ? { dataDir: opts._dataDir, target: spec.id, model: chosenModel, action: opts.mode || opts.action || "delegate", prompt }
+      : null,
   });
 
   if (patchFile && fs.existsSync(patchFile)) {
@@ -566,22 +631,23 @@ export async function executeTarget(dataDir, opts) {
     };
   }
 
+  const runOpts = { ...opts, _dataDir: dataDir };
   let res;
   switch (spec.type) {
     case "codex-cli":
-      res = await runCodexCli(spec, opts);
+      res = await runCodexCli(spec, runOpts);
       break;
     case "claude-cli":
-      res = await runClaudeCli(spec, opts);
+      res = await runClaudeCli(spec, runOpts);
       break;
     case "custom-cli":
-      res = await runCustomCli(spec, opts);
+      res = await runCustomCli(spec, runOpts);
       break;
     case "openai-compat":
-      res = await runOpenAICompat(spec, opts);
+      res = await runOpenAICompat(spec, runOpts);
       break;
     case "anthropic-api":
-      res = await runAnthropicApi(spec, opts);
+      res = await runAnthropicApi(spec, runOpts);
       break;
     default:
       res = {
@@ -592,6 +658,14 @@ export async function executeTarget(dataDir, opts) {
         error: `Unsupported provider type: ${spec.type}`,
         durationMs: 0,
       };
+  }
+
+  if (spec.type === "codex-cli" || spec.type === "claude-cli" || spec.type === "custom-cli") {
+    const perm = detectPermissionBlock(res.output, res.error);
+    if (perm) {
+      res.permissionBlocked = true;
+      res.permissionNotice = perm;
+    }
   }
 
   if (recordHistory && opts.action !== "council_member") {
@@ -1120,7 +1194,7 @@ export async function runPipeline(dataDir, opts) {
         priorContextBlock,
         reworkBlock,
         current.write
-          ? "\n注意：你当前处于工作区写模式 (write: true)，可直接创建或修改相关文件，但严禁执行 git commit 或 git push。"
+          ? "\n注意：你当前处于工作区写模式 (write: true)，请专注创建或修改相关文件，严禁执行 git commit 或 git push。测试、构建或其他需系统权限的命令将由主控 Agent (Antigravity) 代跑；若你在本地沙箱中遇到权限/ACL 拦截，请直接说明受阻命令，切勿谎称已执行通过。"
           : "\n注意：你当前处于只读模式 (write: false)，请输出清晰完整的设计方案或结论，你的产出必须通过下一道审查关卡才能进入下一环节。",
       ]
         .filter(Boolean)
@@ -1158,6 +1232,7 @@ export async function runPipeline(dataDir, opts) {
           execOk: false,
           execDurationMs: lastExecRes.durationMs,
           error: lastExecRes.error,
+          ...(lastExecRes.permissionBlocked ? { permissionBlocked: true, permissionNotice: lastExecRes.permissionNotice } : {}),
         });
         break;
       }
@@ -1169,6 +1244,7 @@ export async function runPipeline(dataDir, opts) {
         execOk: true,
         execDurationMs: lastExecRes.durationMs,
         outputPreview: (lastExecRes.output || "").slice(0, 600),
+        ...(lastExecRes.permissionBlocked ? { permissionBlocked: true, permissionNotice: lastExecRes.permissionNotice } : {}),
         gateVerdict: lastGateRes.verdict,
         gateReviewer: lastGateRes.reviewer || "",
         gateDurationMs: lastGateRes.durationMs || 0,

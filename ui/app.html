@@ -305,9 +305,46 @@
     </section>
 
     <!-- ===================================================================== -->
-    <!-- TAB 5: Background Jobs & Call History Observability -->
+    <!-- TAB 5: Live Agent Monitor + Unified Task Queue & Latency Analysis -->
     <!-- ===================================================================== -->
     <section id="panel-jobs" class="hidden space-y-3 text-xs">
+      <!-- Live Agent Monitor -->
+      <div class="p-3 rounded-lg bg-[var(--card)] border border-[var(--border)] space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="font-semibold text-sm">📡 实时智能体工作监视台 (Live Agent Monitor)</span>
+            <span id="liveActiveBadge" class="px-2 py-0.5 rounded-full text-[10.5px] font-mono bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)]">空闲</span>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <div class="flex items-center gap-1">
+              <button onclick="stepLiveRun(-1)" id="btnPrevLiveRun" title="切换到上一个调用商" class="px-1.5 py-1 rounded bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)]">◀</button>
+              <select id="liveRunSelect" onchange="selectLiveRun(this.value)" class="max-w-[190px] px-2 py-1 rounded bg-[var(--background)] border border-[var(--border)] font-mono text-[11px]">
+                <option value="">切换监视调用商...</option>
+              </select>
+              <button onclick="stepLiveRun(1)" id="btnNextLiveRun" title="切换到下一个调用商" class="px-1.5 py-1 rounded bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)]">▶</button>
+            </div>
+            <label class="flex items-center gap-1 cursor-pointer text-[11px] text-[var(--muted-foreground)] ml-1">
+              <input type="checkbox" id="chkLiveAutoPoll" checked onchange="toggleLiveAutoPoll(this.checked)" />
+              <span>自动监视 (2s)</span>
+            </label>
+            <button onclick="pollLiveMonitorNow()" id="btnPollLive" class="px-2 py-1 rounded bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)]">↻ 拉取实时输出</button>
+          </div>
+        </div>
+        <div id="liveRunTabs" class="flex flex-wrap gap-1.5"></div>
+        <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+          <div class="sm:col-span-4 space-y-1.5 max-h-64 overflow-y-auto" id="liveRunsList"></div>
+          <div class="sm:col-span-8 flex flex-col rounded bg-[#0d1117] text-[#e6edf3] border border-[var(--border)] overflow-hidden">
+            <div class="flex items-center justify-between px-2.5 py-1.5 bg-[#161b22] border-b border-[#30363d] text-[11px] font-mono">
+              <span id="liveTerminalTitle" class="truncate text-[#8b949e]">未选择调用商会话</span>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button onclick="stopSelectedLiveRun()" id="btnStopLiveRun" class="hidden px-2 py-0.5 rounded bg-[#3b1219] border border-[#f85149] text-[#ff7b72] hover:opacity-90">🛑 停止进程</button>
+              </div>
+            </div>
+            <pre id="liveTerminalOutput" class="p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words h-56 overflow-y-auto">暂无实时工作输出。当你在对话或控制台启动任意外部 CLI（codex / claude / dsh / codebuddy 等）时，这里将实时显示其运行状态与工作日志流。</pre>
+          </div>
+        </div>
+      </div>
+
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div class="p-3 rounded-lg bg-[var(--card)] border border-[var(--border)] space-y-2">
           <div class="flex items-center justify-between gap-2">
@@ -605,6 +642,12 @@
       providers: JSON.parse(JSON.stringify(DEFAULT_PROVIDERS)),
       jobs: [],
       history: [],
+      liveRuns: [],
+      selectedLiveRunId: "",
+      liveLogText: "",
+      liveAutoPoll: true,
+      livePollTimer: null,
+      activeTab: "tasks",
       configPath: "",
       stages: [],
       mcpReqId: 1,
@@ -837,6 +880,7 @@
       }
       if (Array.isArray(data.jobs)) state.jobs = data.jobs;
       if (Array.isArray(data.history)) state.history = data.history;
+      if (Array.isArray(data.liveRuns)) state.liveRuns = data.liveRuns;
       if (data.configPath) {
         state.configPath = data.configPath;
         const cfgEl = document.getElementById("configPathText");
@@ -1831,8 +1875,212 @@
     }
 
     // =========================================================================
-    // Unified Task Queue & Single-Task Latency Analysis
+    // Live Agent Monitor + Unified Task Queue & Single-Task Latency Analysis
     // =========================================================================
+    function formatAgoShort(iso) {
+      if (!iso) return "-";
+      const sec = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
+      if (sec < 60) return `${sec}s 前`;
+      const min = Math.floor(sec / 60);
+      return `${min}m ${sec % 60}s 前`;
+    }
+
+    function formatElapsed(startIso, endIso) {
+      const s = Date.parse(startIso || "");
+      if (!s) return "-";
+      const e = endIso ? Date.parse(endIso) : Date.now();
+      const sec = Math.max(0, Math.floor((e - s) / 1000));
+      if (sec < 60) return `${sec}s`;
+      return `${Math.floor(sec / 60)}m ${sec % 60}s`;
+    }
+
+    function toggleLiveAutoPoll(enabled) {
+      state.liveAutoPoll = Boolean(enabled);
+      syncLivePollTimer();
+    }
+
+    function syncLivePollTimer() {
+      if (state.livePollTimer) {
+        clearInterval(state.livePollTimer);
+        state.livePollTimer = null;
+      }
+      if (state.liveAutoPoll && state.activeTab === "jobs" && state.mode !== "preview") {
+        state.livePollTimer = setInterval(() => {
+          pollLiveMonitorNow(true);
+        }, 2000);
+      }
+    }
+
+    async function selectLiveRun(runId) {
+      if (!runId) return;
+      state.selectedLiveRunId = runId;
+      renderLiveMonitor();
+      await pollLiveMonitorNow(true);
+    }
+
+    async function stepLiveRun(delta) {
+      const runs = state.liveRuns || [];
+      if (runs.length <= 1) return;
+      const curIdx = runs.findIndex((r) => r.runId === state.selectedLiveRunId);
+      const nextIdx = ((curIdx >= 0 ? curIdx : 0) + delta + runs.length) % runs.length;
+      await selectLiveRun(runs[nextIdx].runId);
+    }
+
+    async function pollLiveMonitorNow(silent = false) {
+      const btn = document.getElementById("btnPollLive");
+      if (!silent && btn) {
+        btn.disabled = true;
+        btn.innerHTML = `<span class="spinner"></span> 拉取中...`;
+      }
+      if (state.mode === "preview") {
+        renderLiveMonitor();
+        if (!silent && btn) {
+          btn.disabled = false;
+          btn.textContent = "↻ 拉取实时输出";
+        }
+        return;
+      }
+      try {
+        const targetId = state.selectedLiveRunId || state.liveRuns[0]?.runId || "";
+        const res = await callTool("job_status", targetId ? { liveRunId: targetId } : {});
+        if (Array.isArray(res?.liveRuns)) state.liveRuns = res.liveRuns;
+        if (Array.isArray(res?.jobs)) state.jobs = res.jobs;
+        if (Array.isArray(res?.history)) state.history = res.history;
+        if (res?.liveLog?.found) {
+          state.liveLogText = res.liveLog.log || "";
+        } else if (!targetId && state.liveRuns.length > 0) {
+          state.selectedLiveRunId = state.liveRuns[0].runId;
+          const res2 = await callTool("job_status", { liveRunId: state.selectedLiveRunId });
+          if (res2?.liveLog?.found) state.liveLogText = res2.liveLog.log || "";
+        }
+        renderLiveMonitor();
+        if (!silent && btn) {
+          btn.textContent = "✓ 已同步";
+          setTimeout(() => {
+            btn.disabled = false;
+            btn.textContent = "↻ 拉取实时输出";
+          }, 900);
+        }
+      } catch {
+        if (!silent && btn) {
+          btn.disabled = false;
+          btn.textContent = "↻ 拉取实时输出";
+        }
+      }
+    }
+
+    async function stopSelectedLiveRun() {
+      const runId = state.selectedLiveRunId;
+      if (!runId) return;
+      try {
+        const res = await callTool("job_cancel", { liveRunId: runId });
+        if (Array.isArray(res?.liveRuns)) state.liveRuns = res.liveRuns;
+        await pollLiveMonitorNow(true);
+      } catch {
+        // ignore
+      }
+    }
+
+    function renderLiveMonitor() {
+      const runs = state.liveRuns || [];
+      const activeRuns = runs.filter((r) => r.status === "running");
+      const badge = document.getElementById("liveActiveBadge");
+      const listEl = document.getElementById("liveRunsList");
+      const tabsEl = document.getElementById("liveRunTabs");
+      const selectEl = document.getElementById("liveRunSelect");
+      const titleEl = document.getElementById("liveTerminalTitle");
+      const outEl = document.getElementById("liveTerminalOutput");
+      const stopBtn = document.getElementById("btnStopLiveRun");
+      if (!listEl || !outEl) return;
+
+      if (badge) {
+        if (activeRuns.length > 0) {
+          badge.className = "px-2 py-0.5 rounded-full text-[10.5px] font-mono bg-[#122b1b] border border-[var(--success)] text-[var(--success)] font-semibold";
+          badge.textContent = `🟢 ${activeRuns.length} 个调用商正在工作中`;
+        } else {
+          badge.className = "px-2 py-0.5 rounded-full text-[10.5px] font-mono bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)]";
+          badge.textContent = runs.length ? `空闲 (最近 ${runs.length} 条会话)` : "空闲";
+        }
+      }
+
+      if (!runs.length) {
+        listEl.innerHTML = `<div class="p-3 text-center text-[var(--muted-foreground)] border border-dashed border-[var(--border)] rounded">当前无活跃或历史实时会话。</div>`;
+        if (tabsEl) tabsEl.innerHTML = "";
+        if (selectEl) selectEl.innerHTML = `<option value="">暂无可切换调用商</option>`;
+        if (titleEl) titleEl.textContent = "未选择调用商会话";
+        if (stopBtn) stopBtn.classList.add("hidden");
+        return;
+      }
+
+      const selected = runs.find((r) => r.runId === state.selectedLiveRunId) || runs[0];
+      state.selectedLiveRunId = selected.runId;
+
+      if (selectEl) {
+        selectEl.innerHTML = runs
+          .map((r, i) => {
+            const icon = r.status === "running" ? "🟢" : r.status === "completed" ? "✅" : r.status === "cancelled" ? "⏹" : "❌";
+            return `<option value="${escapeHtml(r.runId)}" ${r.runId === selected.runId ? "selected" : ""}>${icon} #${i + 1} ${escapeHtml(r.target)} (${escapeHtml(r.model || "default")})</option>`;
+          })
+          .join("");
+      }
+
+      if (tabsEl) {
+        tabsEl.innerHTML = runs
+          .slice(0, 8)
+          .map((r) => {
+            const isSel = r.runId === selected.runId;
+            const icon = r.status === "running" ? "🟢" : r.status === "completed" ? "✅" : r.status === "cancelled" ? "⏹" : "❌";
+            return `
+              <button onclick="selectLiveRun('${escapeHtml(r.runId)}')" class="px-2 py-1 rounded font-mono text-[11px] border transition-colors ${
+                isSel
+                  ? "bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)] font-semibold"
+                  : "bg-[var(--background)] text-[var(--foreground)] border-[var(--border)] hover:border-[var(--primary)]"
+              }">
+                ${icon} ${escapeHtml(r.target)} <span class="opacity-75">${escapeHtml(r.status === "running" ? formatElapsed(r.startedAt) : r.status)}</span>
+              </button>
+            `;
+          })
+          .join("");
+      }
+
+      listEl.innerHTML = runs
+        .map((r) => {
+          const isRunning = r.status === "running";
+          const isSel = r.runId === selected.runId;
+          const statusIcon = isRunning ? "🟢" : r.status === "completed" ? "✅" : r.status === "cancelled" ? "⏹" : "❌";
+          return `
+            <div onclick="selectLiveRun('${escapeHtml(r.runId)}')" class="p-2 rounded bg-[var(--background)] border cursor-pointer space-y-0.5 transition-colors ${
+              isSel ? "border-[var(--primary)] ring-1 ring-[var(--primary)]" : "border-[var(--border)] hover:border-[var(--primary)]"
+            }">
+              <div class="flex items-center justify-between gap-1 font-mono text-[11px]">
+                <span class="font-semibold truncate">${statusIcon} ${escapeHtml(r.target)} <span class="text-[var(--muted-foreground)]">(${escapeHtml(r.model || "default")})</span></span>
+                <span class="text-[10px] shrink-0 ${isRunning ? "text-[var(--success)] font-semibold" : "text-[var(--muted-foreground)]"}">${escapeHtml(formatElapsed(r.startedAt, r.finishedAt))}</span>
+              </div>
+              <div class="text-[10.5px] text-[var(--muted-foreground)] truncate">${escapeHtml(r.lastLine || r.promptPreview || "")}</div>
+              <div class="flex justify-between text-[10px] text-[var(--muted-foreground)] font-mono">
+                <span>${isRunning ? "工作中" : escapeHtml(r.status)} · PID ${escapeHtml(r.pid || "-")}</span>
+                <span>活跃: ${escapeHtml(formatAgoShort(r.lastActivityAt))}</span>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+
+      if (titleEl) {
+        titleEl.textContent = `${selected.status === "running" ? "🟢 实时输出" : "📄 会话日志"} · ${selected.target} (${selected.model || "default"}) · PID ${selected.pid || "-"} · ${selected.cwd || ""}`;
+      }
+      if (stopBtn) {
+        stopBtn.classList.toggle("hidden", selected.status !== "running");
+      }
+      if (state.liveLogText) {
+        const atBottom = outEl.scrollHeight - outEl.scrollTop - outEl.clientHeight < 40;
+        outEl.textContent = state.liveLogText;
+        if (atBottom || selected.status === "running") {
+          outEl.scrollTop = outEl.scrollHeight;
+        }
+      }
+    }
+
     async function refreshJobs() {
       const btn = document.getElementById("btnRefreshJobs");
       if (btn) {
@@ -1851,7 +2099,9 @@
         const res = await callTool("job_status", {});
         if (Array.isArray(res?.jobs)) state.jobs = res.jobs;
         if (Array.isArray(res?.history)) state.history = res.history;
+        if (Array.isArray(res?.liveRuns)) state.liveRuns = res.liveRuns;
         renderJobsAndHistory();
+        renderLiveMonitor();
         if (btn) {
           btn.textContent = `✓ 已刷新 (${getUnifiedTasks().length})`;
           setTimeout(() => {
@@ -2317,6 +2567,7 @@
     }
 
     function switchTab(name) {
+      state.activeTab = name;
       ["tasks", "providers", "council", "review", "jobs"].forEach((t) => {
         document.getElementById(`panel-${t}`).classList.toggle("hidden", t !== name);
         const btn = document.getElementById(`tab-${t}`);
@@ -2325,6 +2576,10 @@
             ? "flex-1 py-1.5 px-2 rounded font-medium bg-[var(--primary)] text-[var(--primary-foreground)]"
             : "flex-1 py-1.5 px-2 rounded font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]";
       });
+      syncLivePollTimer();
+      if (name === "jobs" && state.mode !== "preview") {
+        pollLiveMonitorNow(true);
+      }
     }
 
     async function copyText(elId, btn) {
@@ -2340,6 +2595,7 @@
       renderProvidersGrid();
       renderCouncilRows();
       renderReviewSelectors();
+      renderLiveMonitor();
       renderJobsAndHistory();
     }
 

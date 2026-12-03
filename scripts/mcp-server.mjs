@@ -27,7 +27,10 @@ import {
   getJobResult,
   getJobStatus,
   listJobs,
+  listLiveRuns,
+  readLiveRunLog,
   startBackgroundJob,
+  stopLiveRun,
 } from "./lib/jobs.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -351,12 +354,13 @@ const TOOLS = [
   },
   {
     name: "job_status",
-    title: "Check Background Job Status",
-    description: "Check the status of a specific background delegation job, or list recent jobs if jobId is omitted.",
+    title: "Check Background Job Status & Live Agent Output",
+    description: "Check background jobs, history, and live streaming output of currently working external CLI agents.",
     inputSchema: {
       type: "object",
       properties: {
         jobId: { type: "string", description: "Optional job ID returned by a background call." },
+        liveRunId: { type: "string", description: "Optional liveRunId to read real-time streaming stdout/stderr output." },
       },
       additionalProperties: false,
     },
@@ -378,13 +382,13 @@ const TOOLS = [
   },
   {
     name: "job_cancel",
-    title: "Cancel Background Job",
-    description: "Cancel a currently running background job.",
+    title: "Cancel Background Job or Live Agent Run",
+    description: "Cancel a currently running background job or live CLI agent run.",
     inputSchema: {
       type: "object",
-      required: ["jobId"],
       properties: {
         jobId: { type: "string", description: "Job ID to terminate." },
+        liveRunId: { type: "string", description: "Live run ID to terminate." },
       },
       additionalProperties: false,
     },
@@ -417,6 +421,7 @@ export async function handleToolCall(name, args = {}, dataDir = DATA_DIR) {
         targets: listTargetsWithStatus(dataDir),
         jobs: listJobs(dataDir, 15),
         history: loadHistory(dataDir, 25),
+        liveRuns: listLiveRuns(dataDir, 15),
       };
     }
     case "configure_provider": {
@@ -477,10 +482,17 @@ export async function handleToolCall(name, args = {}, dataDir = DATA_DIR) {
       return runPipeline(dataDir, payload);
     }
     case "job_status": {
+      if (args.liveRunId) {
+        return {
+          liveRuns: listLiveRuns(dataDir, 15),
+          liveLog: readLiveRunLog(dataDir, args.liveRunId),
+        };
+      }
       if (!args.jobId) {
         return {
           jobs: listJobs(dataDir, 20),
           history: loadHistory(dataDir, 25),
+          liveRuns: listLiveRuns(dataDir, 15),
         };
       }
       return getJobStatus(dataDir, args.jobId);
@@ -489,6 +501,12 @@ export async function handleToolCall(name, args = {}, dataDir = DATA_DIR) {
       return getJobResult(dataDir, args.jobId);
     }
     case "job_cancel": {
+      if (args.liveRunId) {
+        return {
+          ...stopLiveRun(dataDir, args.liveRunId),
+          liveRuns: listLiveRuns(dataDir, 15),
+        };
+      }
       return cancelJob(dataDir, args.jobId);
     }
     case "job_delete": {

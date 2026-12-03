@@ -172,5 +172,210 @@ export function clearFinishedJobs(dataDir) {
       if (res.deleted) deletedIds.push(job.jobId);
     }
   }
+  clearFinishedLiveRuns(dataDir);
   return { ok: true, deletedCount: deletedIds.length, deletedIds };
+}
+
+// ============================================================================
+// Live Agent Run Monitor (Real-time streaming log & heartbeat for any CLI run)
+// ============================================================================
+export function getLiveRoot(dataDir) {
+  return path.join(dataDir, "live");
+}
+
+function sanitizeRunId(runId) {
+  const s = String(runId || "").trim();
+  if (!s || s.includes("/") || s.includes("\\") || s.includes("..")) return "";
+  return s;
+}
+
+export function beginLiveRun(dataDir, { target = "", model = "", action = "delegate", prompt = "", cwd = "", pid = null } = {}) {
+  if (!dataDir) return "";
+  try {
+    const root = getLiveRoot(dataDir);
+    fs.mkdirSync(root, { recursive: true });
+    const runId = `live_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
+    const now = new Date().toISOString();
+    const meta = {
+      runId,
+      target,
+      model,
+      action,
+      cwd: cwd || process.cwd(),
+      promptPreview: String(prompt || "").slice(0, 180),
+      status: "running",
+      pid,
+      startedAt: now,
+      lastActivityAt: now,
+      finishedAt: null,
+      lastLine: "已启动进程，等待调用商输出...",
+      bytesWritten: 0,
+      exitCode: null,
+      error: "",
+    };
+    fs.writeFileSync(path.join(root, `${runId}.json`), JSON.stringify(meta, null, 2));
+    fs.writeFileSync(
+      path.join(root, `${runId}.log`),
+      `[${now}] ▶ 启动 ${target} (${model || "default"}) · PID=${pid || "-"} · CWD=${meta.cwd}\n`
+    );
+    return runId;
+  } catch {
+    return "";
+  }
+}
+
+export function appendLiveLog(dataDir, runId, chunk, stream = "stdout") {
+  const safeId = sanitizeRunId(runId);
+  if (!dataDir || !safeId || !chunk) return;
+  try {
+    const root = getLiveRoot(dataDir);
+    const logPath = path.join(root, `${safeId}.log`);
+    const metaPath = path.join(root, `${safeId}.json`);
+    const text = String(chunk);
+    const prefix = stream === "stderr" ? "[stderr] " : "";
+    const toWrite = prefix ? text.replace(/^/gm, prefix) : text;
+    fs.appendFileSync(logPath, toWrite, "utf8");
+
+    if (fs.existsSync(metaPath)) {
+      const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+      const now = new Date().toISOString();
+      const lines = text
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      meta.lastActivityAt = now;
+      meta.bytesWritten = (meta.bytesWritten || 0) + Buffer.byteLength(toWrite, "utf8");
+      if (lines.length > 0) {
+        meta.lastLine = lines[lines.length - 1].slice(0, 180);
+      }
+      fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2));
+    }
+  } catch {
+    // non-fatal observability write
+  }
+}
+
+export function finishLiveRun(dataDir, runId, { ok = true, exitCode = 0, error = "", timedOut = false } = {}) {
+  const safeId = sanitizeRunId(runId);
+  if (!dataDir || !safeId) return;
+  try {
+    const root = getLiveRoot(dataDir);
+    const logPath = path.join(root, `${safeId}.log`);
+    const metaPath = path.join(root, `${safeId}.json`);
+    const now = new Date().toISOString();
+    const status = timedOut ? "timeout" : ok ? "completed" : "failed";
+    fs.appendFileSync(
+      logPath,
+      `\n[${now}] ■ 结束 (${status}, exitCode=${exitCode}${error ? `, error=${String(error).slice(0, 160)}` : ""})\n`,
+      "utf8"
+    );
+    if (fs.existsSync(metaPath)) {
+      const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+      meta.status = status;
+      meta.finishedAt = now;
+      meta.lastActivityAt = now;
+      meta.exitCode = exitCode;
+      meta.error = error ? String(error).slice(0, 300) : "";
+      fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function listLiveRuns(dataDir, limit = 15) {
+  if (!dataDir) return [];
+  const root = getLiveRoot(dataDir);
+  if (!fs.existsSync(root)) return [];
+  const files = fs
+    .readdirSync(root)
+    .filter((f) => f.endsWith(".json"))
+    .sort()
+    .reverse()
+    .slice(0, limit);
+
+  const runs = [];
+  for (const f of files) {
+    const p = path.join(root, f);
+    try {
+      const meta = JSON.parse(fs.readFileSync(p, "utf8"));
+      if (meta.status === "running" && meta.pid && !isPidAlive(meta.pid)) {
+        meta.status = "exited";
+        meta.finishedAt = meta.finishedAt || new Date().toISOString();
+        fs.writeFileSync(p, JSON.stringify(meta, null, 2));
+      }
+      runs.push(meta);
+    } catch {
+      // skip corrupt metadata
+    }
+  }
+  runs.sort((a, b) => {
+    if (a.status === "running" && b.status !== "running") return -1;
+    if (b.status === "running" && a.status !== "running") return 1;
+    return (Date.parse(b.startedAt || "") || 0) - (Date.parse(a.startedAt || "") || 0);
+  });
+  return runs;
+}
+
+export function readLiveRunLog(dataDir, runId, { tailChars = 14000 } = {}) {
+  const safeId = sanitizeRunId(runId);
+  if (!dataDir || !safeId) return { found: false, error: "Invalid runId." };
+  const root = getLiveRoot(dataDir);
+  const metaPath = path.join(root, `${safeId}.json`);
+  const logPath = path.join(root, `${safeId}.log`);
+  if (!fs.existsSync(metaPath)) {
+    return { found: false, runId: safeId, error: `Live run '${safeId}' not found.` };
+  }
+  let meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+  if (meta.status === "running" && meta.pid && !isPidAlive(meta.pid)) {
+    meta.status = "exited";
+    meta.finishedAt = meta.finishedAt || new Date().toISOString();
+    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2));
+  }
+  let log = "";
+  if (fs.existsSync(logPath)) {
+    const raw = fs.readFileSync(logPath, "utf8");
+    log = raw.length > tailChars ? `...[仅展示最近 ${tailChars} 字符]\n` + raw.slice(-tailChars) : raw;
+  }
+  return { found: true, meta, log };
+}
+
+export function stopLiveRun(dataDir, runId) {
+  const safeId = sanitizeRunId(runId);
+  if (!dataDir || !safeId) return { ok: false, error: "Invalid runId." };
+  const root = getLiveRoot(dataDir);
+  const metaPath = path.join(root, `${safeId}.json`);
+  if (!fs.existsSync(metaPath)) return { ok: false, error: `Live run '${safeId}' not found.` };
+  const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+  if (meta.pid && isPidAlive(meta.pid)) {
+    try {
+      process.kill(meta.pid, "SIGTERM");
+    } catch {
+      // ignore
+    }
+  }
+  meta.status = "cancelled";
+  meta.finishedAt = new Date().toISOString();
+  fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2));
+  return { ok: true, runId: safeId, status: "cancelled" };
+}
+
+export function clearFinishedLiveRuns(dataDir) {
+  if (!dataDir) return { ok: true, deletedCount: 0 };
+  const root = getLiveRoot(dataDir);
+  if (!fs.existsSync(root)) return { ok: true, deletedCount: 0 };
+  const runs = listLiveRuns(dataDir, 200);
+  let deletedCount = 0;
+  for (const r of runs) {
+    if (r.status !== "running") {
+      try {
+        fs.rmSync(path.join(root, `${r.runId}.json`), { force: true });
+        fs.rmSync(path.join(root, `${r.runId}.log`), { force: true });
+        deletedCount++;
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return { ok: true, deletedCount };
 }
