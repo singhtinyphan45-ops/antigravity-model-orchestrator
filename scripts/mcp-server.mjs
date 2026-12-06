@@ -9,7 +9,9 @@ import {
   getConfigPath,
   listTargetsWithStatus,
   loadHistory,
+  loadPipelineDraft,
   resolveDataDir,
+  savePipelineDraft,
   saveUserTarget,
 } from "./lib/config.mjs";
 import {
@@ -23,12 +25,17 @@ import { refreshModelCatalogs } from "./lib/catalog.mjs";
 import {
   cancelJob,
   clearFinishedJobs,
+  clearFinishedLiveRuns,
   deleteJob,
+  deleteLiveRun,
   getJobResult,
   getJobStatus,
   listJobs,
   listLiveRuns,
+  pauseJob,
   readLiveRunLog,
+  resumeJob,
+  sanitizeCwd,
   startBackgroundJob,
   stopLiveRun,
 } from "./lib/jobs.mjs";
@@ -395,15 +402,86 @@ const TOOLS = [
     _meta: APP_VISIBLE_META,
   },
   {
+    name: "job_pause",
+    title: "Pause Running Pipeline Job",
+    description: "Pause a running pipeline job either gracefully after the current stage completes or immediately while preserving completed stage checkpoints.",
+    inputSchema: {
+      type: "object",
+      required: ["jobId"],
+      properties: {
+        jobId: { type: "string", description: "Pipeline job ID to pause." },
+        immediate: { type: "boolean", description: "If true, stop the current stage immediately and save paused state; otherwise pause cleanly after the current stage finishes." },
+      },
+      additionalProperties: false,
+    },
+    _meta: APP_VISIBLE_META,
+  },
+  {
+    name: "job_resume",
+    title: "Resume Paused or Failed Pipeline Job from Checkpoint",
+    description: "Resume a paused, failed, or cancelled pipeline job from the last saved stage checkpoint without re-running already approved stages.",
+    inputSchema: {
+      type: "object",
+      required: ["jobId"],
+      properties: {
+        jobId: { type: "string", description: "Pipeline job ID to resume from checkpoint." },
+      },
+      additionalProperties: false,
+    },
+    _meta: APP_VISIBLE_META,
+  },
+  {
     name: "job_delete",
-    title: "Delete Background Job or History Entry",
-    description: "Delete a background job record and/or history entry, or clear all finished tasks when clearFinished is true.",
+    title: "Delete Background Job, History, or Live Session",
+    description: "Delete a background job (cascading its live sessions), history entry, or individual live monitor session, or clear all finished tasks.",
     inputSchema: {
       type: "object",
       properties: {
-        jobId: { type: "string", description: "Background job ID to delete." },
+        jobId: { type: "string", description: "Background job ID to delete (also removes its linked live monitor sessions)." },
         historyId: { type: "string", description: "History entry ID to delete." },
-        clearFinished: { type: "boolean", description: "If true, delete all non-running background jobs and history records." },
+        liveRunId: { type: "string", description: "Live Agent Monitor session ID to delete." },
+        clearFinished: { type: "boolean", description: "If true, delete all non-running background jobs, history records, and finished live sessions." },
+        clearFinishedLive: { type: "boolean", description: "If true, clear only finished Live Agent Monitor sessions." },
+      },
+      additionalProperties: false,
+    },
+    _meta: APP_VISIBLE_META,
+  },
+  {
+    name: "set_pipeline_draft",
+    title: "Fill Pipeline Stages in Dashboard",
+    description:
+      "Populate the Model Orchestrator dashboard pipeline builder with AI-designed stages (1-6 stages). Leave target/model/gateReviewerTarget as empty strings unless the user explicitly specified models in their prompt so the user can choose models in the UI.",
+    inputSchema: {
+      type: "object",
+      required: ["stages"],
+      properties: {
+        task: { type: "string", description: "Optional refined task prompt." },
+        cwd: { type: "string", description: "Optional working directory." },
+        verifyCommand: { type: "string", description: "Optional local test/build verification command." },
+        maxRetries: { type: "number", description: "Optional max gate retries (1-3)." },
+        note: { type: "string", description: "Short summary of how the pipeline was designed." },
+        stages: {
+          type: "array",
+          description: "Ordered pipeline stages (typically 1-5).",
+          items: {
+            type: "object",
+            required: ["name", "role"],
+            properties: {
+              name: { type: "string" },
+              target: { type: "string", description: "Provider ID or '' to leave unselected for user choice." },
+              model: { type: "string", description: "Model ID or '' to leave unselected." },
+              effort: { type: "string", description: "Optional effort level or ''." },
+              write: { type: "boolean", description: "Whether this stage edits workspace files." },
+              role: { type: "string", description: "Clear responsibility for this stage." },
+              gateEnabled: { type: "boolean", description: "Whether to attach a quality gate after this stage." },
+              gateReviewerTarget: { type: "string", description: "Reviewer provider ID or '' to leave unselected." },
+              gateReviewerModel: { type: "string", description: "Reviewer model ID or ''." },
+              gateReviewerEffort: { type: "string", description: "Reviewer effort level or ''." },
+              gateCriteria: { type: "string", description: "Concrete pass/reject criteria for the quality gate." },
+            },
+          },
+        },
       },
       additionalProperties: false,
     },
@@ -422,6 +500,16 @@ export async function handleToolCall(name, args = {}, dataDir = DATA_DIR) {
         jobs: listJobs(dataDir, 15),
         history: loadHistory(dataDir, 25),
         liveRuns: listLiveRuns(dataDir, 15),
+        pipelineDraft: loadPipelineDraft(dataDir),
+      };
+    }
+    case "set_pipeline_draft": {
+      const draft = savePipelineDraft(dataDir, args);
+      return {
+        ok: true,
+        pipelineDraft: draft,
+        stageCount: draft.stages.length,
+        message: `已将 ${draft.stages.length} 个 AI 规划环节写入控制台流水线草稿。`,
       };
     }
     case "configure_provider": {
@@ -454,28 +542,28 @@ export async function handleToolCall(name, args = {}, dataDir = DATA_DIR) {
       };
     }
     case "delegate_task": {
-      const payload = { action: "delegate", ...args };
+      const payload = { action: "delegate", ...args, ...(args.cwd ? { cwd: sanitizeCwd(args.cwd) } : {}) };
       if (args.background) {
         return startBackgroundJob(dataDir, CLI_ENTRY, payload);
       }
       return executeTarget(dataDir, payload);
     }
     case "review_code": {
-      const payload = { action: "review", ...args };
+      const payload = { action: "review", ...args, ...(args.cwd ? { cwd: sanitizeCwd(args.cwd) } : {}) };
       if (args.background) {
         return startBackgroundJob(dataDir, CLI_ENTRY, payload);
       }
       return runCodeReview(dataDir, payload);
     }
     case "run_council": {
-      const payload = { action: "council", ...args };
+      const payload = { action: "council", ...args, ...(args.cwd ? { cwd: sanitizeCwd(args.cwd) } : {}) };
       if (args.background) {
         return startBackgroundJob(dataDir, CLI_ENTRY, payload);
       }
       return runCouncil(dataDir, payload);
     }
     case "run_pipeline": {
-      const payload = { action: "pipeline", ...args };
+      const payload = { action: "pipeline", ...args, ...(args.cwd ? { cwd: sanitizeCwd(args.cwd) } : {}) };
       if (args.background) {
         return startBackgroundJob(dataDir, CLI_ENTRY, payload);
       }
@@ -509,29 +597,53 @@ export async function handleToolCall(name, args = {}, dataDir = DATA_DIR) {
       }
       return cancelJob(dataDir, args.jobId);
     }
+    case "job_pause": {
+      const res = pauseJob(dataDir, args.jobId, { immediate: Boolean(args.immediate) });
+      return {
+        ...res,
+        jobs: listJobs(dataDir, 20),
+        liveRuns: listLiveRuns(dataDir, 15),
+      };
+    }
+    case "job_resume": {
+      const res = resumeJob(dataDir, CLI_ENTRY, args.jobId);
+      return {
+        ...res,
+        jobs: listJobs(dataDir, 20),
+        liveRuns: listLiveRuns(dataDir, 15),
+      };
+    }
     case "job_delete": {
       let jobRes = null;
       let histRes = null;
+      let liveRes = null;
       if (args.clearFinished) {
         jobRes = clearFinishedJobs(dataDir);
         histRes = clearHistory(dataDir);
+      } else if (args.clearFinishedLive) {
+        liveRes = clearFinishedLiveRuns(dataDir);
       } else {
         if (args.jobId) jobRes = deleteJob(dataDir, args.jobId);
         if (args.historyId) histRes = deleteHistoryEntry(dataDir, args.historyId);
+        if (args.liveRunId) liveRes = deleteLiveRun(dataDir, args.liveRunId);
       }
       const deletedAny = Boolean(
         args.clearFinished ||
+        args.clearFinishedLive ||
         jobRes?.deleted ||
-        histRes?.deleted
+        histRes?.deleted ||
+        liveRes?.deleted
       );
-      const errMsg = jobRes?.error || histRes?.error || (!deletedAny ? "No matching job or history entry deleted." : "");
+      const errMsg = jobRes?.error || histRes?.error || liveRes?.error || (!deletedAny ? "No matching job, history, or live session deleted." : "");
       return {
         ok: deletedAny && !errMsg,
         error: errMsg || undefined,
         jobResult: jobRes,
         historyResult: histRes,
+        liveResult: liveRes,
         jobs: listJobs(dataDir, 20),
         history: loadHistory(dataDir, 25),
+        liveRuns: listLiveRuns(dataDir, 15),
       };
     }
     default:

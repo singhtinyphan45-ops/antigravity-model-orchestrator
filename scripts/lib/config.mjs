@@ -470,3 +470,47 @@ export function clearHistory(dataDir) {
     return { ok: false, deletedCount: 0, error: err?.message || "Failed to clear history.json" };
   }
 }
+
+export function getPipelineDraftPath(dataDir) {
+  return path.join(dataDir, "pipeline-draft.json");
+}
+
+export function loadPipelineDraft(dataDir) {
+  const p = getPipelineDraftPath(dataDir);
+  if (!fs.existsSync(p)) return null;
+  try {
+    const data = JSON.parse(fs.readFileSync(p, "utf8"));
+    return data && typeof data === "object" ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+export function savePipelineDraft(dataDir, draft = {}) {
+  fs.mkdirSync(dataDir, { recursive: true });
+  const rawStages = Array.isArray(draft.stages) ? draft.stages.slice(0, 8) : [];
+  const normalizedStages = rawStages.map((s, idx) => ({
+    name: String(s?.name || `环节 ${idx + 1}`).trim(),
+    target: String(s?.target || "").trim(),
+    model: String(s?.model || "").trim(),
+    effort: String(s?.effort || "").trim(),
+    write: Boolean(s?.write),
+    role: String(s?.role || "").trim(),
+    gateEnabled: s?.gateEnabled !== false,
+    gateReviewerTarget: String(s?.gateReviewerTarget || "").trim(),
+    gateReviewerModel: String(s?.gateReviewerModel || "").trim(),
+    gateReviewerEffort: String(s?.gateReviewerEffort || "").trim(),
+    gateCriteria: String(s?.gateCriteria || "").trim(),
+  }));
+  const payload = {
+    updatedAt: new Date().toISOString(),
+    task: typeof draft.task === "string" ? draft.task : undefined,
+    cwd: typeof draft.cwd === "string" ? draft.cwd : undefined,
+    verifyCommand: typeof draft.verifyCommand === "string" ? draft.verifyCommand : undefined,
+    maxRetries: draft.maxRetries !== undefined ? Number(draft.maxRetries) : undefined,
+    note: String(draft.note || "").trim(),
+    stages: normalizedStages,
+  };
+  fs.writeFileSync(getPipelineDraftPath(dataDir), JSON.stringify(payload, null, 2), "utf8");
+  return payload;
+}
