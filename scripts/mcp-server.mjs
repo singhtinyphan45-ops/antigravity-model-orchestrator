@@ -8,9 +8,11 @@ import {
   deleteUserTarget,
   getConfigPath,
   listTargetsWithStatus,
+  loadCouncilDraft,
   loadHistory,
   loadPipelineDraft,
   resolveDataDir,
+  saveCouncilDraft,
   savePipelineDraft,
   saveUserTarget,
 } from "./lib/config.mjs";
@@ -21,15 +23,17 @@ import {
   runPipeline,
   testTargetConnection,
 } from "./lib/runner.mjs";
-import { refreshModelCatalogs } from "./lib/catalog.mjs";
+import { getAntigravityQuota, refreshModelCatalogs } from "./lib/catalog.mjs";
 import {
   cancelJob,
   clearFinishedJobs,
   clearFinishedLiveRuns,
   deleteJob,
   deleteLiveRun,
+  finalizeSyncJobRecord,
   getJobResult,
   getJobStatus,
+  initSyncJobRecord,
   listJobs,
   listLiveRuns,
   pauseJob,
@@ -234,7 +238,7 @@ const TOOLS = [
           default: false,
           description: "Run detached in the background and return a jobId immediately. Recommended for --write tasks or slow reasoning models.",
         },
-        timeoutMs: { type: "number", description: "Timeout in milliseconds (default 180000)." },
+        timeoutMs: { type: "number", description: "Idle timeout in milliseconds (default 900000 = 15 min)." },
       },
       additionalProperties: false,
     },
@@ -291,6 +295,7 @@ const TOOLS = [
                 properties: {
                   target: { type: "string" },
                   model: { type: "string" },
+                  effort: { type: "string" },
                   role: { type: "string", description: "Optional specialized perspective for this panelist." },
                 },
               },
@@ -368,6 +373,7 @@ const TOOLS = [
       properties: {
         jobId: { type: "string", description: "Optional job ID returned by a background call." },
         liveRunId: { type: "string", description: "Optional liveRunId to read real-time streaming stdout/stderr output." },
+        includeQuota: { type: "boolean", description: "If true, also query local `agy usage` for Antigravity quota remaining percentages." },
       },
       additionalProperties: false,
     },
@@ -418,13 +424,14 @@ const TOOLS = [
   },
   {
     name: "job_resume",
-    title: "Resume Paused or Failed Pipeline Job from Checkpoint",
-    description: "Resume a paused, failed, or cancelled pipeline job from the last saved stage checkpoint without re-running already approved stages.",
+    title: "Resume Job from Checkpoint with Optional Follow-up Prompt",
+    description: "Resume a paused, failed, cancelled, or completed background job (pipeline, council, delegate, or review), preserving already succeeded stages/seats and partial outputs, with optional extraPrompt follow-up instructions.",
     inputSchema: {
       type: "object",
       required: ["jobId"],
       properties: {
-        jobId: { type: "string", description: "Pipeline job ID to resume from checkpoint." },
+        jobId: { type: "string", description: "Background job ID to resume or continue." },
+        extraPrompt: { type: "string", description: "Optional supplementary prompt / follow-up instructions to inject when resuming." },
       },
       additionalProperties: false,
     },
@@ -487,6 +494,38 @@ const TOOLS = [
     },
     _meta: APP_VISIBLE_META,
   },
+  {
+    name: "set_council_draft",
+    title: "Fill Council Members in Dashboard",
+    description:
+      "Populate the Model Orchestrator dashboard Multi-Model Council with AI-designed expert seats (typically 2-5 complementary perspectives). Leave target/model/effort as empty strings unless the user explicitly specified models so the user can pick models in the UI.",
+    inputSchema: {
+      type: "object",
+      required: ["members"],
+      properties: {
+        prompt: { type: "string", description: "Optional refined council topic prompt." },
+        systemPrompt: { type: "string", description: "Optional shared system instruction for all council members." },
+        cwd: { type: "string", description: "Optional target workspace directory so panelists can read project files." },
+        note: { type: "string", description: "Short summary of how the council seats were designed." },
+        members: {
+          type: "array",
+          description: "Council seats (typically 2-5).",
+          items: {
+            type: "object",
+            required: ["role"],
+            properties: {
+              target: { type: "string", description: "Provider ID or '' to leave unselected for user choice." },
+              model: { type: "string", description: "Model ID or '' to leave unselected." },
+              effort: { type: "string", description: "Optional effort level or ''." },
+              role: { type: "string", description: "Distinct expert review perspective for this seat." },
+            },
+          },
+        },
+      },
+      additionalProperties: false,
+    },
+    _meta: APP_VISIBLE_META,
+  },
 ];
 
 export async function handleToolCall(name, args = {}, dataDir = DATA_DIR) {
@@ -501,6 +540,7 @@ export async function handleToolCall(name, args = {}, dataDir = DATA_DIR) {
         history: loadHistory(dataDir, 25),
         liveRuns: listLiveRuns(dataDir, 15),
         pipelineDraft: loadPipelineDraft(dataDir),
+        councilDraft: loadCouncilDraft(dataDir),
       };
     }
     case "set_pipeline_draft": {
@@ -510,6 +550,15 @@ export async function handleToolCall(name, args = {}, dataDir = DATA_DIR) {
         pipelineDraft: draft,
         stageCount: draft.stages.length,
         message: `已将 ${draft.stages.length} 个 AI 规划环节写入控制台流水线草稿。`,
+      };
+    }
+    case "set_council_draft": {
+      const draft = saveCouncilDraft(dataDir, args);
+      return {
+        ok: true,
+        councilDraft: draft,
+        memberCount: draft.members.length,
+        message: `已将 ${draft.members.length} 个 AI 规划的评审席位写入控制台 Council 草稿。`,
       };
     }
     case "configure_provider": {
@@ -567,13 +616,24 @@ export async function handleToolCall(name, args = {}, dataDir = DATA_DIR) {
       if (args.background) {
         return startBackgroundJob(dataDir, CLI_ENTRY, payload);
       }
-      return runPipeline(dataDir, payload);
+      const syncJobId = initSyncJobRecord(dataDir, payload);
+      try {
+        const res = await runPipeline(dataDir, { ...payload, _jobId: syncJobId });
+        finalizeSyncJobRecord(dataDir, syncJobId, res);
+        return { jobId: syncJobId, ...res };
+      } catch (err) {
+        const errRes = { ok: false, error: err?.message || String(err), stages: [] };
+        finalizeSyncJobRecord(dataDir, syncJobId, errRes);
+        throw err;
+      }
     }
     case "job_status": {
+      const quotaPayload = args.includeQuota ? { antigravityQuota: getAntigravityQuota() } : {};
       if (args.liveRunId) {
         return {
           liveRuns: listLiveRuns(dataDir, 15),
           liveLog: readLiveRunLog(dataDir, args.liveRunId),
+          ...quotaPayload,
         };
       }
       if (!args.jobId) {
@@ -581,9 +641,10 @@ export async function handleToolCall(name, args = {}, dataDir = DATA_DIR) {
           jobs: listJobs(dataDir, 20),
           history: loadHistory(dataDir, 25),
           liveRuns: listLiveRuns(dataDir, 15),
+          ...quotaPayload,
         };
       }
-      return getJobStatus(dataDir, args.jobId);
+      return { ...getJobStatus(dataDir, args.jobId), ...quotaPayload };
     }
     case "job_result": {
       return getJobResult(dataDir, args.jobId);
@@ -606,7 +667,7 @@ export async function handleToolCall(name, args = {}, dataDir = DATA_DIR) {
       };
     }
     case "job_resume": {
-      const res = resumeJob(dataDir, CLI_ENTRY, args.jobId);
+      const res = resumeJob(dataDir, CLI_ENTRY, args.jobId, { extraPrompt: args.extraPrompt || "" });
       return {
         ...res,
         jobs: listJobs(dataDir, 20),

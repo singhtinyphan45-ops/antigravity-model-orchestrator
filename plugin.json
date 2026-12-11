@@ -1,7 +1,7 @@
 {
   "name": "model-orchestrator",
   "displayName": "Model Orchestrator",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Multi-model & coding CLI orchestrator for Antigravity: visual side-pane console, intermediate quality gates with auto-rework loops, separated model & thinking effort controls, and live catalog sync across Gemini, Codex, Claude Code, DeepSeek (dsh), OpenRouter, and Ollama.",
   "logo": "assets/logo.svg",
   "author": {

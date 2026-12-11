@@ -530,7 +530,7 @@ function discoverCodeBuddyModels(spec) {
   };
 }
 
-function findAgyBinary() {
+export function findAgyBinary() {
   const check = resolveCommandBinary(process.platform === "win32" ? "agy.exe" : "agy");
   if (check.found) return check.path || check.resolved;
   if (process.platform === "win32") {
@@ -544,6 +544,50 @@ function findAgyBinary() {
     }
   }
   return "";
+}
+
+export function getAntigravityQuota() {
+  const agyBin = findAgyBinary();
+  if (!agyBin) {
+    return { ok: false, fetchedAt: new Date().toISOString(), error: "未检测到本机 agy CLI", quotas: [] };
+  }
+  const res = spawnSync(agyBin, ["usage"], {
+    encoding: "utf8",
+    timeout: 12_000,
+    windowsHide: true,
+  });
+  if (res.error || res.status !== 0) {
+    return {
+      ok: false,
+      fetchedAt: new Date().toISOString(),
+      error: (res.stderr || res.error?.message || `agy usage exited ${res.status}`).trim().slice(0, 200),
+      quotas: [],
+    };
+  }
+  const quotas = [];
+  for (const rawLine of `${res.stdout || ""}`.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const parts = line.split(/\t+/).map((s) => s.trim());
+    if (parts.length < 3) continue;
+    const pctMatch = /(\d+(?:\.\d+)?)\s*%/.exec(parts[2]);
+    const remainingPct = pctMatch ? Number(pctMatch[1]) : null;
+    if (remainingPct === null) continue;
+    const resetAt = parts[3] && !parts[3].startsWith("1970-01-01") ? parts[3] : "";
+    quotas.push({
+      group: parts[0],
+      window: parts[1],
+      remainingPct,
+      usedPct: Math.max(0, Math.min(100, Math.round((100 - remainingPct) * 10) / 10)),
+      resetAt,
+    });
+  }
+  return {
+    ok: quotas.length > 0,
+    fetchedAt: new Date().toISOString(),
+    source: "agy usage (live)",
+    quotas,
+  };
 }
 
 function discoverAntigravityModels() {

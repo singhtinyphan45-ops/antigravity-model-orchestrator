@@ -1,6 +1,6 @@
-# Antigravity Model Orchestrator — 多模型与本地 Coding CLI 侧边栏协同调度插件 (v2.1.0)
+# Antigravity Model Orchestrator — 多模型与本地 Coding CLI 侧边栏协同调度插件 (v2.2.0)
 
-[![Version](https://img.shields.io/badge/version-2.1.0-3b82f6.svg)](https://github.com/singhtinyphan45-ops/antigravity-model-orchestrator)
+[![Version](https://img.shields.io/badge/version-2.2.0-3b82f6.svg)](https://github.com/singhtinyphan45-ops/antigravity-model-orchestrator)
 [![Antigravity](https://img.shields.io/badge/Antigravity-2.35%2B%20MCP%20App-8b5cf6.svg)](https://github.com/singhtinyphan45-ops/antigravity-model-orchestrator)
 [![Node](https://img.shields.io/badge/node-%3E%3D18.18%20(Zero%20Deps)-339933.svg)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](https://github.com/singhtinyphan45-ops/antigravity-model-orchestrator)
@@ -26,10 +26,10 @@
 - **🔄 全调用商实时刷新、自动发现与退役模型清理 (`refresh_models`)**：
   - 自动探测本机已安装的本地 Coding CLI（`codebuddy`、`qwen`、`opencode`、`aider`、`goose`、`cline`、`kimi`、`cursor-agent` 等）；
   - 实时同步 `agy models`、`codex.exe`、`claude.exe`、`dsh`、`codebuddy --help`、通用 `custom-cli` 探针及在线 `/v1/models` 端点，自动下架退役模型并在面板清晰区分 `🔄 实时同步` 与 `📌 静态预设`。
-- **✨ 会话 AI 智能规划并自动填充流水线 (`set_pipeline_draft`)**：在控制台输入自然语言需求后，一键交给当前 Antigravity 会话 AI 深度拆解 1~5 个核心环节并自动回填面板（未指定模型时默认留空待选，明确提及的模型自动填入）。
-- **📡 实时智能体工作监视台（0 额外 Token）**：在侧边栏实时查看所有运行中的外部 CLI（`codex` / `claude` / `dsh` / `codebuddy` 等）工作状态、PID 存活心跳与实时滚动的终端输出流，支持 `◀/▶`、下拉框与标签页一键在多调用商之间切换及强制停止；外部无头 CLI 撞到系统权限/沙箱拦截时自动检测并显式上报主控代跑。
-- **📊 统一任务队列与单任务调用耗时分析**：
-  - 将后台异步任务与同步调用记录合并为同一任务队列，点击任意任务卡片即可在右侧聚焦查看该任务的各阶段/各模型耗时拆解与占比；支持单条永久删除与一键清空已结束任务。
+- **✨ 会话 AI 智能规划并自动填充流水线 / 评审团 (`set_pipeline_draft` / `set_council_draft`)**：在控制台输入自然语言需求或会诊议题后，一键交给当前 Antigravity 会话 AI 深度拆解环节或评审席位并自动回填面板（未指定模型时默认留空待选，明确提及的模型自动填入）；任务/评审完成后支持一键或自动将最终结果同步回当前会话。
+- **⚖️ 自由席位多模型评审团 (`run_council`)**：支持自由设定席位个数、任选全部已就绪调用商（含 `antigravity` / `codex` / `claude` / `dsh` / `codebuddy` 等）、指定目标工作区 `cwd`（并支持从议题路径自动推断），彻底摆脱插件目录读取限制。
+- **📡 实时智能体工作监视台 & 🪙 Token/配额监控（0 额外 Token）**：在侧边栏实时查看所有运行中的外部 CLI 工作状态、PID 存活心跳与实时终端输出流；内置各模型累计 Token 消耗统计（精确值与 `~估算` 清晰区分）、单任务阶段耗时与 Token 拆解，以及本机 `agy usage` 实时剩余配额进度条；外部无头 CLI 撞到系统权限/沙箱拦截时自动检测并显式上报主控代跑。
+- **⏸️ 统一任务队列、断点暂停/续跑与长任务防超时**：无论后台异步还是同步调用 `run_pipeline`，均自动落盘 `jobId` 与阶段断点（支持暂停与断点续跑）；默认空闲超时提升至 15 分钟，且发往会话的指令默认启用 `background: true` 彻底规避 300 秒同步超时；支持单条永久删除与一键清空已结束任务。
 - **📦 纯 Node.js 零第三方依赖 & 跨平台兼容**：无需 `npm install` 任何依赖包；针对 Windows PowerShell 脚本执行策略限制自动解析 `.cmd` / `.exe` 入口。
 
 ---

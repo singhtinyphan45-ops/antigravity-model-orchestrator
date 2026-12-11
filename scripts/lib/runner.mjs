@@ -9,10 +9,45 @@ import {
   resolveApiKey,
   resolveCommandBinary,
 } from "./config.mjs";
-import { appendLiveLog, beginLiveRun, finishLiveRun } from "./jobs.mjs";
+import {
+  appendLiveLog,
+  beginLiveRun,
+  finishLiveRun,
+  isJobPauseRequested,
+  killProcessTree,
+  readJobCheckpoint,
+  writeJobCheckpoint,
+} from "./jobs.mjs";
+import { findAgyBinary } from "./catalog.mjs";
 
-const DEFAULT_TIMEOUT_MS = 180_000;
+const DEFAULT_TIMEOUT_MS = 900_000;
 const MAX_DIFF_CHARS = 48_000;
+
+function decodeShellOutput(buf) {
+  if (buf == null) return "";
+  if (typeof buf === "string") return buf;
+  if (!Buffer.isBuffer(buf) || buf.length === 0) return "";
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(buf);
+  } catch {
+    try {
+      return new TextDecoder("gb18030").decode(buf);
+    } catch {
+      return buf.toString("utf8");
+    }
+  }
+}
+
+function formatCliFailure(res, timeoutMsg) {
+  if (res.ok) return "";
+  if (res.stderr && res.stderr.trim()) return res.stderr.trim();
+  if (res.timedOut) return timeoutMsg;
+  if (res.stdout && res.stdout.trim()) {
+    const snippet = res.stdout.trim().slice(0, 400);
+    return `${snippet} (exit code ${res.exitCode})`;
+  }
+  return `Exited with code ${res.exitCode}`;
+}
 
 const PERMISSION_BLOCK_PATTERNS = [
   /SetNamedSecurityInfoW\s+failed/i,
@@ -42,6 +77,87 @@ export function detectPermissionBlock(output = "", error = "") {
     }
   }
   return null;
+}
+
+function estimateTokensFromText(text) {
+  const s = String(text || "");
+  if (!s) return 0;
+  let cjk = 0;
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code >= 0x4e00 && code <= 0x9fff) cjk++;
+  }
+  const other = s.length - cjk;
+  return Math.max(1, Math.round(cjk * 1.4 + other / 4));
+}
+
+export function normalizeTokenUsage(rawUsage, { promptText = "", outputText = "", rawText = "" } = {}) {
+  if (rawUsage && typeof rawUsage === "object") {
+    const inTok = Number(
+      rawUsage.inputTokens ??
+        rawUsage.input_tokens ??
+        rawUsage.prompt_tokens ??
+        rawUsage.promptTokens ??
+        rawUsage.promptTokenCount ??
+        0
+    ) || 0;
+    const outTok = Number(
+      rawUsage.outputTokens ??
+        rawUsage.output_tokens ??
+        rawUsage.completion_tokens ??
+        rawUsage.completionTokens ??
+        rawUsage.candidatesTokenCount ??
+        0
+    ) || 0;
+    const totalTok =
+      Number(rawUsage.totalTokens ?? rawUsage.total_tokens ?? rawUsage.totalTokenCount ?? 0) ||
+      inTok + outTok;
+    if (totalTok > 0 || inTok > 0 || outTok > 0) {
+      return {
+        inputTokens: inTok,
+        outputTokens: outTok,
+        totalTokens: totalTok || inTok + outTok,
+        estimated: Boolean(rawUsage.estimated),
+      };
+    }
+  }
+
+  // Try parsing CLI stderr/stdout token summaries (e.g. Codex `tokens used\n12,345`)
+  const scanText = `${rawText || ""}\n${outputText || ""}`;
+  const codexTokMatch = /tokens\s+used\s*[:\r\n]+\s*([0-9,]+)/i.exec(scanText);
+  if (codexTokMatch) {
+    const total = Number(codexTokMatch[1].replace(/,/g, "")) || 0;
+    if (total > 0) {
+      const estIn = estimateTokensFromText(promptText);
+      const estOut = estimateTokensFromText(outputText);
+      const sumEst = Math.max(1, estIn + estOut);
+      const inTok = Math.round((total * estIn) / sumEst);
+      const outTok = Math.max(0, total - inTok);
+      return { inputTokens: inTok, outputTokens: outTok, totalTokens: total, estimated: false };
+    }
+  }
+
+  const inputTokens = estimateTokensFromText(promptText);
+  const outputTokens = estimateTokensFromText(outputText);
+  const totalTokens = inputTokens + outputTokens;
+  if (totalTokens === 0) return null;
+  return { inputTokens, outputTokens, totalTokens, estimated: true };
+}
+
+export function mergeTokenUsages(usages = []) {
+  const valid = usages.filter((u) => u && typeof u === "object" && (u.totalTokens || u.inputTokens || u.outputTokens));
+  if (valid.length === 0) return null;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let totalTokens = 0;
+  let estimated = false;
+  for (const u of valid) {
+    inputTokens += Number(u.inputTokens || 0);
+    outputTokens += Number(u.outputTokens || 0);
+    totalTokens += Number(u.totalTokens || (u.inputTokens || 0) + (u.outputTokens || 0));
+    if (u.estimated) estimated = true;
+  }
+  return { inputTokens, outputTokens, totalTokens, estimated };
 }
 
 export function collectGitContext(cwd, { base = "", files = [], maxChars = MAX_DIFF_CHARS } = {}) {
@@ -96,7 +212,7 @@ export function collectGitContext(cwd, { base = "", files = [], maxChars = MAX_D
   };
 }
 
-function runSubprocess(binary, args, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, stdinText = "", extraEnv = {}, liveCtx = null } = {}) {
+function runSubprocess(binary, args, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, stdinText = "", extraEnv = {}, liveCtx = null, liveStdoutTransform = null } = {}) {
   return new Promise((resolve) => {
     const start = Date.now();
     const resolved = resolveCommandBinary(binary);
@@ -128,25 +244,77 @@ function runSubprocess(binary, args, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, stdi
     let stderr = "";
     let timedOut = false;
 
-    const timer = setTimeout(() => {
+    const triggerTimeout = () => {
       timedOut = true;
-      child.kill("SIGTERM");
-      setTimeout(() => child.kill("SIGKILL"), 3000).unref();
-    }, timeoutMs);
+      if (child.pid) {
+        killProcessTree(child.pid);
+      } else {
+        child.kill("SIGTERM");
+      }
+      setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // ignore
+        }
+      }, 3000).unref();
+    };
+
+    // Activity-aware idle timeout: resets whenever the child emits stdout/stderr,
+    // paired with a generous hard cap (>= 1 hour for normal/pipeline runs; exact timeoutMs for quick probes <= 30s).
+    const idleTimeoutMs = Math.max(1000, Number(timeoutMs) || DEFAULT_TIMEOUT_MS);
+    const hardTimeoutMs = idleTimeoutMs <= 30_000 ? idleTimeoutMs : Math.max(idleTimeoutMs * 4, 3_600_000);
+    let lastOutputAt = Date.now();
+    let idleTimer = setTimeout(triggerTimeout, idleTimeoutMs);
+    const hardTimer = setTimeout(triggerTimeout, hardTimeoutMs);
+    // Universal thinking/waiting heartbeat for ALL CLI providers (writes to liveLog only, never resets idleTimer)
+    const heartbeatTimer =
+      liveRunId && idleTimeoutMs > 30_000
+        ? setInterval(() => {
+            if (timedOut) return;
+            const silentSec = Math.floor((Date.now() - lastOutputAt) / 1000);
+            if (silentSec >= 20) {
+              appendLiveLog(
+                liveCtx.dataDir,
+                liveRunId,
+                `[thinking] 模型正在深度思考 / 等待响应中... (已静默 ${silentSec}s，进程运行正常)\n`,
+                "stdout"
+              );
+            }
+          }, 20_000)
+        : null;
+    if (heartbeatTimer && typeof heartbeatTimer.unref === "function") heartbeatTimer.unref();
+
+    const resetIdleTimer = () => {
+      if (timedOut) return;
+      lastOutputAt = Date.now();
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(triggerTimeout, idleTimeoutMs);
+    };
+    const clearAllTimers = () => {
+      clearTimeout(idleTimer);
+      clearTimeout(hardTimer);
+      if (heartbeatTimer) clearInterval(heartbeatTimer);
+    };
 
     child.stdout.on("data", (chunk) => {
+      resetIdleTimer();
       const text = chunk.toString("utf8");
       stdout += text;
-      if (liveRunId) appendLiveLog(liveCtx.dataDir, liveRunId, text, "stdout");
+      if (liveRunId) {
+        const display = typeof liveStdoutTransform === "function" ? liveStdoutTransform(text) : text;
+        if (display) appendLiveLog(liveCtx.dataDir, liveRunId, display, "stdout");
+      }
     });
     child.stderr.on("data", (chunk) => {
+      resetIdleTimer();
       const text = chunk.toString("utf8");
       stderr += text;
       if (liveRunId) appendLiveLog(liveCtx.dataDir, liveRunId, text, "stderr");
     });
 
     child.on("error", (err) => {
-      clearTimeout(timer);
+      clearAllTimers();
       if (liveRunId) finishLiveRun(liveCtx.dataDir, liveRunId, { ok: false, exitCode: -1, error: err.message, timedOut });
       resolve({
         ok: false,
@@ -160,7 +328,7 @@ function runSubprocess(binary, args, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, stdi
     });
 
     child.on("close", (code) => {
-      clearTimeout(timer);
+      clearAllTimers();
       const ok = !timedOut && code === 0;
       if (liveRunId) finishLiveRun(liveCtx.dataDir, liveRunId, { ok, exitCode: code ?? -1, error: ok ? "" : stderr.slice(0, 300), timedOut });
       resolve({
@@ -242,7 +410,7 @@ async function runCodexCli(spec, opts) {
     target: spec.id,
     model: chosenModel || "codex-default",
     output,
-    error: res.ok ? "" : res.stderr || (res.timedOut ? "Timed out waiting for Codex CLI" : `Exited with code ${res.exitCode}`),
+    error: formatCliFailure(res, "Timed out waiting for Codex CLI"),
     durationMs: res.durationMs,
   };
 }
@@ -277,7 +445,132 @@ async function runClaudeCli(spec, opts) {
     target: spec.id,
     model: chosenModel || "claude-default",
     output: res.stdout,
-    error: res.ok ? "" : res.stderr || (res.timedOut ? "Timed out waiting for Claude CLI" : `Exited with code ${res.exitCode}`),
+    error: formatCliFailure(res, "Timed out waiting for Claude CLI"),
+    durationMs: res.durationMs,
+  };
+}
+
+async function runAntigravityCli(spec, opts) {
+  const { prompt, systemPrompt = "", model = "", effort = "", cwd, write = false, timeoutMs } = opts;
+  const agyBin = findAgyBinary();
+  const chosenModel = model || spec.defaultModel || "gemini-4-neon";
+  const chosenEffort = effort || spec.defaultEffort || "";
+
+  if (!agyBin) {
+    return {
+      ok: false,
+      target: spec.id,
+      model: chosenModel,
+      output: "",
+      error: "未检测到本机 Antigravity CLI (agy)，无法在后台执行 antigravity 阶段。请先安装 agy CLI 或切换为其他外部 CLI。",
+      durationMs: 0,
+    };
+  }
+
+  const fullPrompt = systemPrompt ? `${systemPrompt}\n\n${prompt}` : prompt;
+  const args = ["--output-format", "stream-json"];
+  if (chosenModel) args.push("--model", chosenModel);
+  if (chosenEffort && ["low", "medium", "high", "xhigh", "max"].includes(chosenEffort)) {
+    args.push("--effort", chosenEffort);
+  }
+  // In headless mode, always pass --dangerously-skip-permissions so read-only MCP/file tools are not blocked by
+  // interactive request-review prompts; read-only safety is enforced via --mode plan when write=false.
+  if (write) {
+    args.push("--mode", "accept-edits", "--dangerously-skip-permissions");
+  } else {
+    args.push("--mode", "plan", "--dangerously-skip-permissions");
+  }
+  if (cwd && fs.existsSync(cwd)) {
+    args.push("--add-dir", cwd);
+  }
+  args.push("--print", fullPrompt);
+
+  let lineBuf = "";
+  let streamedText = "";
+  let finalResponse = "";
+  let finalError = "";
+  let finalUsage = null;
+  let deniedActions = [];
+
+  const formatAgyStreamChunk = (chunk) => {
+    lineBuf += chunk;
+    const lines = lineBuf.split(/\r?\n/);
+    lineBuf = lines.pop() ?? "";
+    const out = [];
+    for (const raw of lines) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      try {
+        const ev = JSON.parse(trimmed);
+        if (ev.event === "init") {
+          const initInfo = ev.init || {};
+          out.push(`[init] model=${initInfo.model || chosenModel} cwd=${initInfo.cwd || ""}\n`);
+        } else if (ev.event === "step_update" && ev.step_update) {
+          const su = ev.step_update;
+          if (typeof su.text_delta === "string" && su.text_delta) {
+            streamedText += su.text_delta;
+            out.push(su.text_delta);
+          } else if (su.state === "ACTIVE" && su.step_type === "tool") {
+            out.push(`\n[tool] ${su.tool_name || "tool"}\n`);
+          } else if (
+            su.state === "ACTIVE" &&
+            su.step_type &&
+            !["user_input", "system_message", "agent_response"].includes(su.step_type)
+          ) {
+            out.push(`\n[step] ${su.step_type}\n`);
+          }
+        } else if (ev.event === "result" && ev.result) {
+          if (typeof ev.result.response === "string" && ev.result.response.trim()) {
+            finalResponse = ev.result.response.trim();
+          }
+          if (ev.result.error) {
+            finalError = String(ev.result.error);
+          }
+          if (Array.isArray(ev.result.denied_actions) && ev.result.denied_actions.length > 0) {
+            deniedActions = ev.result.denied_actions;
+          }
+          if (ev.result.usage) {
+            finalUsage = ev.result.usage;
+          }
+          const turns = typeof ev.result.num_turns === "number" ? ` turns=${ev.result.num_turns}` : "";
+          out.push(`\n[done] status=${ev.result.status || "DONE"}${turns}\n`);
+        }
+      } catch {
+        // Ignore non-JSON warning lines in live stream or forward compactly
+        if (!/^warning:/i.test(trimmed)) out.push(`${trimmed}\n`);
+      }
+    }
+    return out.join("");
+  };
+
+  const res = await runSubprocess(agyBin, args, {
+    cwd,
+    timeoutMs,
+    extraEnv: spec.env,
+    liveStdoutTransform: formatAgyStreamChunk,
+    liveCtx: opts._dataDir
+      ? { dataDir: opts._dataDir, target: spec.id, model: chosenModel, action: opts.mode || opts.action || "delegate", prompt }
+      : null,
+  });
+
+  if (lineBuf.trim()) {
+    formatAgyStreamChunk("\n");
+  }
+
+  const rawFallback = /^\s*\{"event"\s*:/.test(res.stdout || "") ? "" : res.stdout;
+  const parsedOutput = finalResponse || streamedText.trim() || rawFallback;
+  if (!finalError && deniedActions.length > 0 && !parsedOutput) {
+    const names = deniedActions.map((d) => d?.display_name || d?.action || "tool").join(", ");
+    finalError = `Antigravity CLI 无头模式下工具权限被拦截 (${names})，未生成回复。`;
+  }
+  const ok = res.ok && !finalError;
+  return {
+    ok,
+    target: spec.id,
+    model: chosenModel,
+    output: parsedOutput,
+    usage: finalUsage,
+    error: ok ? "" : finalError || formatCliFailure(res, "Timed out waiting for Antigravity CLI (agy)"),
     durationMs: res.durationMs,
   };
 }
@@ -290,29 +583,81 @@ async function runCustomCli(spec, opts) {
   const chosenModel = model || spec.defaultModel || spec.id;
   const chosenEffort = effort || spec.defaultEffort || "";
 
-  // Dedicated native flag adapter for Tencent CodeBuddy CLI (supports -p, --model, --effort, --permission-mode)
+  // Dedicated native flag adapter for Tencent CodeBuddy CLI (supports -p, --model, --effort, --permission-mode, --output-format stream-json)
   if (spec.id === "codebuddy" || /(?:^|[\\/])(?:codebuddy|cbc)(?:\.cmd|\.exe)?$/i.test(bin)) {
-    const cbArgs = ["-p", "--output-format", "text"];
+    const cbArgs = ["-p", "--output-format", "stream-json", "--verbose"];
     if (chosenModel && chosenModel !== "codebuddy") cbArgs.push("--model", chosenModel);
     if (chosenEffort) cbArgs.push("--effort", chosenEffort);
-    if (systemPrompt) cbArgs.push("--append-system-prompt", systemPrompt);
+    // Avoid passing multi-line/CJK systemPrompt as a CLI flag (Windows .cmd shell:true mangles quotes/newlines/symbols);
+    // merge systemPrompt into stdinText instead so all CLI args stay safe ASCII tokens.
     cbArgs.push("--permission-mode", write ? "acceptEdits" : "plan");
+    if (write) cbArgs.push("-y");
+
+    let lineBuf = "";
+    const assistantTexts = [];
+    let finalResultText = "";
+
+    const formatStreamJsonChunk = (chunk) => {
+      lineBuf += chunk;
+      const lines = lineBuf.split(/\r?\n/);
+      lineBuf = lines.pop() ?? "";
+      const out = [];
+      for (const raw of lines) {
+        const trimmed = raw.trim();
+        if (!trimmed) continue;
+        try {
+          const ev = JSON.parse(trimmed);
+          if (ev.type === "system" && ev.subtype === "init") {
+            out.push(`[init] model=${ev.model || chosenModel} cwd=${ev.cwd || ""}\n`);
+          } else if (ev.type === "assistant" && ev.message && Array.isArray(ev.message.content)) {
+            for (const block of ev.message.content) {
+              if (block?.type === "thinking") {
+                out.push(`[thinking] 深度思考中...\n`);
+              } else if (block?.type === "text" && block.text) {
+                assistantTexts.push(block.text);
+                out.push(`${block.text}\n`);
+              } else if (block?.type === "tool_use" && block.name) {
+                const targetHint = block.input?.file_path || block.input?.path || block.input?.command || "";
+                const hintStr = targetHint ? ` ${String(targetHint).slice(0, 100)}` : "";
+                out.push(`[tool] ${block.name}${hintStr}\n`);
+              }
+            }
+          } else if (ev.type === "result") {
+            if (typeof ev.result === "string" && ev.result.trim()) {
+              finalResultText = ev.result.trim();
+            }
+            out.push(`[done] status=${ev.subtype || (ev.is_error ? "error" : "success")}\n`);
+          }
+        } catch {
+          out.push(`${trimmed}\n`);
+        }
+      }
+      return out.join("");
+    };
 
     const res = await runSubprocess(bin, cbArgs, {
       cwd,
       timeoutMs,
-      stdinText: prompt,
+      stdinText: fullPrompt,
       extraEnv: spec.env,
+      liveStdoutTransform: formatStreamJsonChunk,
       liveCtx: opts._dataDir
         ? { dataDir: opts._dataDir, target: spec.id, model: chosenModel, action: opts.mode || opts.action || "delegate", prompt }
         : null,
     });
+
+    if (lineBuf.trim()) {
+      formatStreamJsonChunk("\n");
+    }
+
+    const rawFallback = /^\s*\{"type"\s*:/.test(res.stdout || "") ? "" : res.stdout;
+    const parsedOutput = finalResultText || assistantTexts.join("\n\n").trim() || rawFallback;
     return {
       ok: res.ok,
       target: spec.id,
       model: chosenModel,
-      output: res.stdout,
-      error: res.ok ? "" : res.stderr || (res.timedOut ? "Timed out waiting for CodeBuddy CLI" : `Exited with code ${res.exitCode}`),
+      output: parsedOutput,
+      error: formatCliFailure(res, "Timed out waiting for CodeBuddy CLI"),
       durationMs: res.durationMs,
     };
   }
@@ -337,29 +682,60 @@ async function runCustomCli(spec, opts) {
     return val;
   });
 
-  // For DeepSeek CLI (dsh), support dynamic --patch model and reasoningEffort override
-  if (!injectedModel && (model || chosenEffort) && (spec.id === "dsh" || /dsh(\.cmd|\.exe)?$/i.test(bin))) {
+  // For DeepSeek CLI (dsh), restore local harness credentials/account plugins disabled by headless profile,
+  // and optionally apply dynamic model / reasoningEffort override via --patch.
+  const isDsh = spec.id === "dsh" || /dsh(\.cmd|\.exe)?$/i.test(bin);
+  if (isDsh) {
     patchFile = path.join(os.tmpdir(), `mo-dsh-model-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.yml`);
     const yamlLines = [
-      "- id: agent-default-model",
-      "  name: '@deepseek-ai/dsh-agent-default-model'",
-      "  config:",
-      "    provider: deepseek-official",
-      `    model: ${chosenModel}`,
+      "- id: authorization",
+      "  disabled: false",
+      "- id: deepseek-account",
+      "  disabled: false",
+      "- id: credentials",
+      "  disabled: false",
     ];
-    if (chosenEffort) {
-      yamlLines.push(`    reasoningEffort: ${chosenEffort}`);
+    if (!injectedModel && (model || chosenEffort)) {
+      yamlLines.push(
+        "- id: agent-default-model",
+        "  name: '@deepseek-ai/dsh-agent-default-model'",
+        "  config:",
+        "    provider: deepseek-official",
+        `    model: ${chosenModel}`
+      );
+      if (chosenEffort) {
+        yamlLines.push(`    reasoningEffort: ${chosenEffort}`);
+      }
     }
     yamlLines.push("");
     fs.writeFileSync(patchFile, yamlLines.join("\n"), "utf8");
     args.unshift("--patch", patchFile);
   }
 
+  // Fallback: auto-inject saved DeepSeek API key from models.json if DEEPSEEK_API_KEY is not set
+  const customExtraEnv = { ...(spec.env || {}) };
+  if (
+    isDsh &&
+    !process.env.DEEPSEEK_API_KEY &&
+    !customExtraEnv.DEEPSEEK_API_KEY &&
+    opts._dataDir
+  ) {
+    try {
+      const merged = getMergedTargets(opts._dataDir);
+      const dsKey = merged?.deepseek ? resolveApiKey(merged.deepseek) : "";
+      if (dsKey) {
+        customExtraEnv.DEEPSEEK_API_KEY = dsKey;
+      }
+    } catch {
+      // ignore credential lookup failure
+    }
+  }
+
   const res = await runSubprocess(bin, args, {
     cwd,
     timeoutMs,
     stdinText: injectedPrompt ? "" : fullPrompt,
-    extraEnv: spec.env,
+    extraEnv: customExtraEnv,
     liveCtx: opts._dataDir
       ? { dataDir: opts._dataDir, target: spec.id, model: chosenModel, action: opts.mode || opts.action || "delegate", prompt }
       : null,
@@ -378,7 +754,7 @@ async function runCustomCli(spec, opts) {
     target: spec.id,
     model: chosenModel,
     output: res.stdout,
-    error: res.ok ? "" : res.stderr || `Exited with code ${res.exitCode}`,
+    error: formatCliFailure(res, `Timed out waiting for ${spec.id} CLI`),
     durationMs: res.durationMs,
   };
 }
@@ -571,6 +947,20 @@ export async function testTargetConnection(dataDir, targetId) {
     return { ok: false, target: targetId, latencyMs: 0, message: avail.reason };
   }
 
+  if (spec.type === "antigravity-native") {
+    const agyBin = findAgyBinary();
+    if (!agyBin) {
+      return { ok: false, target: targetId, latencyMs: 0, message: "未检测到本机 agy CLI，仅支持前台宿主模式" };
+    }
+    const res = await runSubprocess(agyBin, ["models"], { timeoutMs: 10_000, extraEnv: spec.env });
+    return {
+      ok: res.ok,
+      target: targetId,
+      latencyMs: res.durationMs,
+      message: res.ok ? `Antigravity CLI 就绪 (${path.basename(agyBin)})` : res.stderr || `Exit code ${res.exitCode}`,
+    };
+  }
+
   if (spec.type === "codex-cli" || spec.type === "claude-cli" || spec.type === "custom-cli") {
     const bin = spec.binary || spec.id;
     const res = await runSubprocess(bin, ["--version"], {
@@ -634,6 +1024,9 @@ export async function executeTarget(dataDir, opts) {
   const runOpts = { ...opts, _dataDir: dataDir };
   let res;
   switch (spec.type) {
+    case "antigravity-native":
+      res = await runAntigravityCli(spec, runOpts);
+      break;
     case "codex-cli":
       res = await runCodexCli(spec, runOpts);
       break;
@@ -660,13 +1053,19 @@ export async function executeTarget(dataDir, opts) {
       };
   }
 
-  if (spec.type === "codex-cli" || spec.type === "claude-cli" || spec.type === "custom-cli") {
+  if (spec.type === "antigravity-native" || spec.type === "codex-cli" || spec.type === "claude-cli" || spec.type === "custom-cli") {
     const perm = detectPermissionBlock(res.output, res.error);
     if (perm) {
       res.permissionBlocked = true;
       res.permissionNotice = perm;
     }
   }
+
+  res.usage = normalizeTokenUsage(res.usage, {
+    promptText: `${opts.systemPrompt || ""}\n${opts.prompt || ""}`,
+    outputText: res.output || "",
+    rawText: res.error || "",
+  });
 
   if (recordHistory && opts.action !== "council_member") {
     const actionName = opts.mode === "review" ? "review" : "delegate";
@@ -688,6 +1087,7 @@ export async function executeTarget(dataDir, opts) {
           model: res.model || "",
           durationMs: res.durationMs || 0,
           ok: Boolean(res.ok),
+          usage: res.usage || null,
         },
       ],
     });
@@ -782,28 +1182,85 @@ export async function runCodeReview(dataDir, opts) {
   });
 }
 
+function resolveCouncilWorkDir(cwd, prompt = "") {
+  const raw = String(cwd || "").trim().replace(/^["']|["']$/g, "");
+  if (raw && fs.existsSync(raw)) {
+    try {
+      return fs.statSync(raw).isDirectory() ? raw : path.dirname(raw);
+    } catch {
+      // fall through
+    }
+  }
+  // If cwd omitted or invalid, infer directory from explicit local absolute paths mentioned in prompt
+  const text = String(prompt || "");
+  const winPaths = text.match(/[A-Za-z]:\\[^\s"'`<>|，。；;）)\]]+/g) || [];
+  for (const candidate of winPaths) {
+    const cleaned = candidate.replace(/[.,;:!?]+$/, "");
+    if (fs.existsSync(cleaned)) {
+      try {
+        return fs.statSync(cleaned).isDirectory() ? cleaned : path.dirname(cleaned);
+      } catch {
+        // continue
+      }
+    }
+  }
+  return process.cwd();
+}
+
 export async function runCouncil(dataDir, opts) {
-  const { targets = [], prompt, systemPrompt = "", cwd = process.cwd(), timeoutMs = DEFAULT_TIMEOUT_MS } = opts;
+  const {
+    targets = [],
+    prompt,
+    systemPrompt = "",
+    cwd = "",
+    timeoutMs = 900_000,
+    resumeFromResults = [],
+    extraPrompt = "",
+  } = opts;
   if (!Array.isArray(targets) || targets.length === 0) {
     return { ok: false, error: "At least one target must be specified for run_council.", results: [] };
   }
 
+  const effectiveCwd = resolveCouncilWorkDir(cwd, prompt);
   const start = Date.now();
+  const prevList = Array.isArray(resumeFromResults) ? resumeFromResults : [];
+  const trimmedExtra = String(extraPrompt || "").trim();
+
   const settled = await Promise.all(
-    targets.map(async (entry) => {
+    targets.map(async (entry, idx) => {
       const target = typeof entry === "string" ? entry : entry.target;
       const model = typeof entry === "string" ? "" : entry.model || "";
       const effort = typeof entry === "string" ? "" : entry.effort || "";
       const rolePrompt = typeof entry === "string" ? "" : entry.role || "";
+      const prev = prevList[idx] || null;
+
+      // If this seat already succeeded in the previous run and no extraPrompt was added, reuse it directly
+      if (prev && prev.ok && !trimmedExtra) {
+        return { ...prev, reusedFromPrevious: true };
+      }
+
+      const prevOutput = String(prev?.output || "").trim();
+      const hasUsablePrev = Boolean(prevOutput && !/^\s*\{"type"\s*:/.test(prevOutput));
+      const seatPromptParts = [prompt];
+      if (hasUsablePrev) {
+        seatPromptParts.push(
+          `### 上一轮本席位已产出的阶段性进度/结论（请直接在此基础上继续深入并补全最终报告，不要重复已经完成的通读）\n${prevOutput.slice(0, 10000)}`
+        );
+      }
+      if (trimmedExtra) {
+        seatPromptParts.push(`### 用户补充提示词 / 追加审查要求\n${trimmedExtra}`);
+      }
+      const seatPrompt = seatPromptParts.filter(Boolean).join("\n\n");
+
       const mergedSystem = [systemPrompt, rolePrompt ? `Role perspective: ${rolePrompt}` : ""].filter(Boolean).join("\n\n");
       const r = await executeTarget(dataDir, {
         action: "council_member",
         target,
         model,
         effort,
-        prompt,
+        prompt: seatPrompt,
         systemPrompt: mergedSystem,
-        cwd,
+        cwd: effectiveCwd,
         write: false,
         timeoutMs,
         recordHistory: false,
@@ -822,6 +1279,7 @@ export async function runCouncil(dataDir, opts) {
     results: settled,
   };
 
+  const councilUsage = mergeTokenUsages(settled.map((s) => s.usage));
   appendHistory(dataDir, {
     action: "council",
     target: settled.map((s) => s.target).join(", "),
@@ -829,6 +1287,7 @@ export async function runCouncil(dataDir, opts) {
     prompt: String(prompt || "").slice(0, 500),
     ok: summary.ok,
     durationMs: summary.durationMs,
+    usage: councilUsage,
     outputPreview: settled.map((s) => `[${s.target}] ${(s.output || s.error || "").slice(0, 140)}`).join(" | "),
     councilResults: settled,
     breakdown: settled.map((s) => ({
@@ -837,6 +1296,7 @@ export async function runCouncil(dataDir, opts) {
       model: s.model || "",
       durationMs: s.durationMs || 0,
       ok: Boolean(s.ok),
+      usage: s.usage || null,
     })),
   });
 
@@ -858,7 +1318,7 @@ export async function runPipeline(dataDir, opts) {
     preset = "",
     maxRetries = 2,
     haltOnGateFail = true,
-    timeoutMs = DEFAULT_TIMEOUT_MS,
+    timeoutMs = 900_000,
   } = opts;
 
   if (!task || !String(task).trim()) {
@@ -983,10 +1443,26 @@ export async function runPipeline(dataDir, opts) {
       : PRESETS[preset] || PRESETS["trio-relay"];
 
   const start = Date.now();
-  const stageResults = [];
-  const handoffHistory = [];
+  const jobId = String(opts._jobId || process.env.MODEL_ORCHESTRATOR_JOB_ID || "").trim();
+  const existingCp = jobId ? readJobCheckpoint(dataDir, jobId) : null;
+  const stageResults = Array.isArray(existingCp?.completedStageResults) ? [...existingCp.completedStageResults] : [];
+  const handoffHistory = Array.isArray(existingCp?.handoffHistory) ? [...existingCp.handoffHistory] : [];
   let pipelineHalted = false;
   let haltReason = "";
+  let pipelinePaused = false;
+  let pauseReason = "";
+
+  const saveCheckpoint = (nextIdx, statusHint = "running") => {
+    if (!jobId) return;
+    writeJobCheckpoint(dataDir, jobId, {
+      nextStageIndex: nextIdx,
+      totalStages: activeStages.length,
+      completedStageResults: stageResults.filter((s) => s.ok),
+      handoffHistory,
+      updatedAt: new Date().toISOString(),
+      statusHint,
+    });
+  };
 
   // Helper to run an intermediate Quality Gate check (shell verifyCommand + cross-model gate reviewer)
   async function evaluateStageGate(stage, stageName, stageOutput, attemptNumber) {
@@ -1001,23 +1477,33 @@ export async function runPipeline(dataDir, opts) {
       const cmdRes = spawnSync(gate.verifyCommand, {
         cwd: cwd && fs.existsSync(cwd) ? cwd : process.cwd(),
         shell: true,
-        encoding: "utf8",
         timeout: 60_000,
       });
-      cmdOutput = `${cmdRes.stdout || ""}\n${cmdRes.stderr || ""}`.trim();
+      const outStr = decodeShellOutput(cmdRes.stdout);
+      const errStr = decodeShellOutput(cmdRes.stderr);
+      cmdOutput = `${outStr}\n${errStr}`.trim();
       if (cmdRes.status !== 0) {
+        const isCmdMissing =
+          cmdRes.status === 9009 ||
+          cmdRes.status === 127 ||
+          /不是内部或外部命令|is not recognized as an internal or external command|command not found/i.test(cmdOutput);
+        const missingHint = isCmdMissing
+          ? "\n⚠️ 检测到验证命令在当前系统 PATH 中不存在，模型返工无法修复环境缺失；请检查虚拟环境/PATH 或修正 verifyCommand。"
+          : "";
         return {
           passed: false,
+          fatalEnvError: isCmdMissing,
           verdict: "REJECT",
           reviewer: "verifyCommand (本地测试/编译门禁)",
           durationMs: 0,
-          feedback: `本地验证命令 \`${gate.verifyCommand}\` 未通过 (退出码 ${cmdRes.status})，直接打回修改：\n\`\`\`\n${cmdOutput.slice(0, 4000)}\n\`\`\``,
+          feedback: `本地验证命令 \`${gate.verifyCommand}\` 未通过 (退出码 ${cmdRes.status})，直接打回修改：${missingHint}\n\`\`\`\n${cmdOutput.slice(0, 4000)}\n\`\`\``,
         };
       }
     }
 
-    // 2. If reviewerTarget is 'antigravity', pause for Antigravity host agent inspection or pass if verifyCommand succeeded
-    if (!gate.reviewerTarget || gate.reviewerTarget === "antigravity") {
+    // 2. If no reviewerTarget is specified (or reviewerTarget is 'antigravity' without agy CLI installed),
+    // auto-approve once verifyCommand passes; when agy CLI IS available, run real Antigravity Gatekeeper Review.
+    if (!gate.reviewerTarget || (gate.reviewerTarget === "antigravity" && !findAgyBinary())) {
       return {
         passed: true,
         verdict: "APPROVE",
@@ -1087,8 +1573,21 @@ export async function runPipeline(dataDir, opts) {
     };
   }
 
-  let i = 0;
+  let i =
+    existingCp && typeof existingCp.nextStageIndex === "number" && existingCp.nextStageIndex >= 0
+      ? Math.min(existingCp.nextStageIndex, activeStages.length)
+      : 0;
+  saveCheckpoint(i, "running");
+
   while (i < activeStages.length) {
+    if (jobId && isJobPauseRequested(dataDir, jobId)) {
+      const nextStageName = activeStages[i]?.name || `环节 ${i + 1}`;
+      pipelinePaused = true;
+      pauseReason = `已在【${nextStageName}】开始前暂停（已完成 ${stageResults.filter((s) => s.ok).length}/${activeStages.length} 阶段，进度已保存至断点，可随时点击续跑）。`;
+      saveCheckpoint(i, "paused");
+      break;
+    }
+
     const current = activeStages[i];
 
     // Parallel stage group
@@ -1155,6 +1654,7 @@ export async function runPipeline(dataDir, opts) {
           );
         }
       }
+      saveCheckpoint(i, "running");
       continue;
     }
 
@@ -1187,10 +1687,15 @@ export async function runPipeline(dataDir, opts) {
         ? `\n\n### ⚠️ 【打回返工指令 — 第 ${attempt} 次尝试 (Rework Attempt #${attempt})】\n你上一轮的产出未通过中间质量关卡审查，已被打回！请严格对照以下审查官的打回意见与报错信息进行针对性修改：\n\n${rejectionFeedbackHistory}`
         : "";
 
+      const extraPromptBlock = opts.extraPrompt
+        ? `## 续跑补充提示词 / 追加指令 (User Follow-up)\n${String(opts.extraPrompt).trim()}`
+        : "";
+
       const composedPrompt = [
         `## 总任务目标 (Shared Task Goal)\n${task}`,
         `## 你在当前协同流水线中的职责 (${stageName})\n${current.role || "根据前序阶段上下文推进并完成本阶段工作"}`,
         current.subtask ? `## 本阶段具体指令\n${current.subtask}` : "",
+        extraPromptBlock,
         priorContextBlock,
         reworkBlock,
         current.write
@@ -1200,7 +1705,10 @@ export async function runPipeline(dataDir, opts) {
         .filter(Boolean)
         .join("\n\n");
 
-      if (current.target === "antigravity") {
+      const useAntigravityPassthrough =
+        current.target === "antigravity" && (Boolean(current.antigravityOutput) || !findAgyBinary());
+
+      if (useAntigravityPassthrough) {
         lastExecRes = {
           ok: true,
           target: "antigravity",
@@ -1208,7 +1716,7 @@ export async function runPipeline(dataDir, opts) {
           durationMs: 0,
           output:
             current.antigravityOutput ||
-            "由 Antigravity 主控 Agent 直接在当前工作区执行代码修改与文件操作（请结合工作区最新 Git Diff 进行关卡审查）。",
+            "由 Antigravity 主控 Agent 直接在当前工作区执行代码修改与文件操作（未检测到本机 agy CLI，已退回直通占位）。",
           error: "",
         };
       } else {
@@ -1231,6 +1739,7 @@ export async function runPipeline(dataDir, opts) {
           attempt,
           execOk: false,
           execDurationMs: lastExecRes.durationMs,
+          usage: lastExecRes.usage || null,
           error: lastExecRes.error,
           ...(lastExecRes.permissionBlocked ? { permissionBlocked: true, permissionNotice: lastExecRes.permissionNotice } : {}),
         });
@@ -1243,6 +1752,7 @@ export async function runPipeline(dataDir, opts) {
         attempt,
         execOk: true,
         execDurationMs: lastExecRes.durationMs,
+        usage: lastExecRes.usage || null,
         outputPreview: (lastExecRes.output || "").slice(0, 600),
         ...(lastExecRes.permissionBlocked ? { permissionBlocked: true, permissionNotice: lastExecRes.permissionNotice } : {}),
         gateVerdict: lastGateRes.verdict,
@@ -1255,6 +1765,13 @@ export async function runPipeline(dataDir, opts) {
         stageApproved = true;
       } else {
         rejectionFeedbackHistory = `#### 第 ${attempt} 轮被打回原因 (审查官: ${lastGateRes.reviewer}):\n${lastGateRes.feedback}`;
+        if (useAntigravityPassthrough) {
+          lastGateRes.feedback = `${lastGateRes.feedback}\n\n⚠️ 提示：【antigravity】当前处于直通占位模式（未检测到 agy CLI），无法自动返工；已中止重复尝试。`;
+          break;
+        }
+        if (lastGateRes.fatalEnvError) {
+          break;
+        }
       }
     }
 
@@ -1271,6 +1788,7 @@ export async function runPipeline(dataDir, opts) {
       gateReviewer: lastGateRes?.reviewer || "",
       gateFeedback: lastGateRes?.feedback || "",
       attemptHistory: attemptLogs,
+      usage: mergeTokenUsages(attemptLogs.map((a) => a.usage)),
       durationMs: attemptLogs.reduce((acc, a) => acc + (a.execDurationMs || 0) + (a.gateDurationMs || 0), 0),
       output: lastExecRes?.output || "",
       error: lastExecRes?.error || (!stageApproved ? `未通过中间质量关卡 (${lastGateRes?.verdict})，已达最大打回次数 (${attempt} 次)` : ""),
@@ -1280,13 +1798,24 @@ export async function runPipeline(dataDir, opts) {
       handoffHistory.push(
         `#### [${stageName} (第 ${attempt} 次提交通过审查 ✅) — ${lastExecRes.target} (${lastExecRes.model})]\n${(lastExecRes.output || "").slice(0, 8000)}`
       );
+      i++;
+      saveCheckpoint(i, i >= activeStages.length ? "completed" : "running");
+      if (i < activeStages.length && jobId && isJobPauseRequested(dataDir, jobId)) {
+        const nextStageName = activeStages[i]?.name || `环节 ${i + 1}`;
+        pipelinePaused = true;
+        pauseReason = `已完成【${stageName}】，并在【${nextStageName}】开始前按指令暂停（进度 ${i}/${activeStages.length} 已保存至断点，可随时续跑）。`;
+        saveCheckpoint(i, "paused");
+        break;
+      }
     } else if (haltOnGateFail) {
       pipelineHalted = true;
       haltReason = `流水线在【${stageName}】被中间审查关卡拦截：经过 ${attempt} 次尝试仍未通过审查 (${lastGateRes?.verdict || "执行失败"})，已中止进入下一环节，请主控 Agent (Antigravity) 介入裁决。`;
+      saveCheckpoint(i, "halted");
       break;
+    } else {
+      i++;
+      saveCheckpoint(i, "running");
     }
-
-    i++;
   }
 
   const succeeded = stageResults.filter((s) => s.ok).length;
@@ -1295,11 +1824,14 @@ export async function runPipeline(dataDir, opts) {
   const gitAfter = collectGitContext(cwd);
 
   const summary = {
-    ok: !pipelineHalted && succeeded === stageResults.length && stageResults.length > 0,
+    ok: !pipelinePaused && !pipelineHalted && succeeded === activeStages.length && stageResults.length > 0,
+    paused: pipelinePaused,
+    pauseReason,
+    nextStageIndex: i,
     haltedByGate: pipelineHalted,
     haltReason,
     task,
-    totalStages: stageResults.length,
+    totalStages: activeStages.length,
     succeededStages: succeeded,
     totalReworks,
     durationMs: totalDurationMs,
@@ -1309,7 +1841,7 @@ export async function runPipeline(dataDir, opts) {
 
   const breakdown = [];
   for (const s of stageResults) {
-    const attempts = Array.isArray(s.attempts) ? s.attempts : [];
+    const attempts = Array.isArray(s.attemptHistory) ? s.attemptHistory : [];
     if (attempts.length > 0) {
       attempts.forEach((a, aIdx) => {
         const suffix = attempts.length > 1 ? ` · 第${aIdx + 1}次` : "";
@@ -1317,9 +1849,10 @@ export async function runPipeline(dataDir, opts) {
           label: `${s.name || s.target}${suffix}`,
           target: s.target,
           model: s.model || "",
-          durationMs: a.durationMs || 0,
-          ok: Boolean(a.ok),
-          note: a.gate?.verdict ? `Gate: ${a.gate.verdict}` : "",
+          durationMs: (a.execDurationMs || 0) + (a.gateDurationMs || 0),
+          ok: Boolean(a.execOk && (!a.gateVerdict || a.gateVerdict === "APPROVE")),
+          note: a.gateVerdict ? `Gate: ${a.gateVerdict}` : "",
+          usage: a.usage || null,
         });
       });
     } else {
@@ -1330,9 +1863,12 @@ export async function runPipeline(dataDir, opts) {
         durationMs: s.durationMs || 0,
         ok: Boolean(s.ok),
         note: s.gateVerdict || "",
+        usage: s.usage || null,
       });
     }
   }
+
+  const pipelineUsage = mergeTokenUsages(stageResults.map((s) => s.usage));
 
   appendHistory(dataDir, {
     action: "pipeline",
@@ -1343,6 +1879,7 @@ export async function runPipeline(dataDir, opts) {
     prompt: String(task).slice(0, 500),
     ok: summary.ok,
     durationMs: totalDurationMs,
+    usage: pipelineUsage,
     outputPreview:
       haltReason ||
       stageResults

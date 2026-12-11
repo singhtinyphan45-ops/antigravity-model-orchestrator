@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 
 export function getJobsRoot(dataDir) {
   return path.join(dataDir, "jobs");
@@ -17,42 +17,242 @@ function isPidAlive(pid) {
   }
 }
 
+export function killProcessTree(pid) {
+  if (!pid || typeof pid !== "number") return;
+  if (process.platform === "win32") {
+    try {
+      spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+        stdio: "ignore",
+        timeout: 5000,
+        windowsHide: true,
+      });
+      return;
+    } catch {
+      // fallback to process.kill below
+    }
+  } else {
+    try {
+      process.kill(-pid, "SIGTERM");
+      return;
+    } catch {
+      // fallback to single pid kill
+    }
+  }
+  try {
+    process.kill(pid, "SIGTERM");
+  } catch {
+    // ignore if already exited
+  }
+}
+
+export function sanitizeCwd(rawCwd) {
+  let s = String(rawCwd ?? "").trim();
+  while (
+    s.length >= 2 &&
+    ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))
+  ) {
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+export function initSyncJobRecord(dataDir, payload) {
+  const jobId = `job_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
+  const jobDir = path.join(getJobsRoot(dataDir), jobId);
+  fs.mkdirSync(jobDir, { recursive: true });
+
+  const cleanedCwd = sanitizeCwd(payload.cwd);
+  const effectiveCwd = cleanedCwd || process.cwd();
+  const normalizedPayload = cleanedCwd ? { ...payload, cwd: cleanedCwd } : payload;
+
+  fs.writeFileSync(path.join(jobDir, "input.json"), JSON.stringify({ dataDir, ...normalizedPayload }, null, 2));
+  const stageSummary = Array.isArray(normalizedPayload.stages)
+    ? normalizedPayload.stages.map((s) => s?.target || "stage").join(" -> ")
+    : normalizedPayload.target || normalizedPayload.preset || "";
+  const meta = {
+    jobId,
+    status: "running",
+    sync: true,
+    action: normalizedPayload.action || "pipeline",
+    target: stageSummary,
+    model: normalizedPayload.model || "",
+    cwd: effectiveCwd,
+    promptPreview: String(
+      normalizedPayload.task || normalizedPayload.prompt || normalizedPayload.focus || ""
+    ).slice(0, 140),
+    createdAt: new Date().toISOString(),
+    finishedAt: null,
+    pid: process.pid,
+  };
+  fs.writeFileSync(path.join(jobDir, "meta.json"), JSON.stringify(meta, null, 2));
+  return jobId;
+}
+
+export function finalizeSyncJobRecord(dataDir, jobId, result) {
+  if (!jobId) return;
+  const jobDir = path.join(getJobsRoot(dataDir), jobId);
+  const metaPath = path.join(jobDir, "meta.json");
+  if (!fs.existsSync(metaPath)) return;
+  try {
+    fs.writeFileSync(path.join(jobDir, "result.json"), JSON.stringify(result || {}, null, 2));
+    const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+    meta.status = result?.paused ? "paused" : result?.ok ? "completed" : "failed";
+    meta.finishedAt = new Date().toISOString();
+    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2));
+  } catch {
+    // non-fatal
+  }
+}
+
 export function startBackgroundJob(dataDir, cliEntryPath, payload) {
   const jobId = `job_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
   const jobDir = path.join(getJobsRoot(dataDir), jobId);
   fs.mkdirSync(jobDir, { recursive: true });
 
+  const cleanedCwd = sanitizeCwd(payload.cwd);
+  const effectiveCwd = cleanedCwd || process.cwd();
+  const normalizedPayload = cleanedCwd ? { ...payload, cwd: cleanedCwd } : payload;
+
   const inputPath = path.join(jobDir, "input.json");
   const metaPath = path.join(jobDir, "meta.json");
+  const resultPath = path.join(jobDir, "result.json");
 
-  fs.writeFileSync(inputPath, JSON.stringify({ dataDir, ...payload }, null, 2));
+  fs.writeFileSync(inputPath, JSON.stringify({ dataDir, ...normalizedPayload }, null, 2));
 
   const meta = {
     jobId,
     status: "running",
-    action: payload.action || "delegate",
-    target: payload.target || (Array.isArray(payload.targets) ? payload.targets.join(",") : ""),
-    model: payload.model || "",
-    cwd: payload.cwd || process.cwd(),
-    promptPreview: String(payload.prompt || payload.focus || "").slice(0, 140),
+    action: normalizedPayload.action || "delegate",
+    target:
+      normalizedPayload.target ||
+      (Array.isArray(normalizedPayload.targets)
+        ? normalizedPayload.targets
+            .map((t) => (typeof t === "string" ? t : t?.model ? `${t.target}(${t.model})` : t?.target || ""))
+            .filter(Boolean)
+            .join(", ")
+        : ""),
+    model: normalizedPayload.model || "",
+    cwd: effectiveCwd,
+    promptPreview: String(
+      normalizedPayload.prompt || normalizedPayload.focus || normalizedPayload.goal || normalizedPayload.task || ""
+    ).slice(0, 140),
     createdAt: new Date().toISOString(),
     finishedAt: null,
     pid: null,
   };
+
+  let cwdValid = false;
+  try {
+    cwdValid = fs.existsSync(effectiveCwd) && fs.statSync(effectiveCwd).isDirectory();
+  } catch {
+    cwdValid = false;
+  }
+
+  if (!cwdValid) {
+    const errMsg = `Invalid working directory (cwd): '${effectiveCwd}' does not exist or is not a directory.`;
+    meta.status = "failed";
+    meta.error = errMsg;
+    meta.finishedAt = new Date().toISOString();
+    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2));
+    fs.writeFileSync(resultPath, JSON.stringify({ ok: false, error: errMsg }, null, 2));
+    return meta;
+  }
+
   fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2));
 
-  const child = spawn(process.execPath, [cliEntryPath, "_worker", jobDir], {
-    cwd: payload.cwd || process.cwd(),
-    env: process.env,
-    detached: true,
-    stdio: "ignore",
+  let child;
+  try {
+    child = spawn(process.execPath, [cliEntryPath, "_worker", jobDir], {
+      cwd: effectiveCwd,
+      env: { ...process.env, MODEL_ORCHESTRATOR_JOB_ID: jobId },
+      detached: true,
+      stdio: "ignore",
+    });
+  } catch (err) {
+    const errMsg = `Failed to spawn background worker: ${err?.message || String(err)}`;
+    meta.status = "failed";
+    meta.error = errMsg;
+    meta.finishedAt = new Date().toISOString();
+    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2));
+    fs.writeFileSync(resultPath, JSON.stringify({ ok: false, error: errMsg }, null, 2));
+    return meta;
+  }
+
+  child.on("error", (err) => {
+    try {
+      const current = fs.existsSync(metaPath) ? JSON.parse(fs.readFileSync(metaPath, "utf8")) : meta;
+      if (current.status === "running") {
+        const errMsg = `Failed to spawn background worker: ${err?.message || String(err)}`;
+        current.status = "failed";
+        current.error = errMsg;
+        current.finishedAt = current.finishedAt || new Date().toISOString();
+        fs.writeFileSync(metaPath, JSON.stringify(current, null, 2));
+        if (!fs.existsSync(resultPath)) {
+          fs.writeFileSync(resultPath, JSON.stringify({ ok: false, error: errMsg }, null, 2));
+        }
+      }
+    } catch {
+      // ignore write failures in error handler
+    }
   });
+
+  if (!child.pid) {
+    const errMsg = "Failed to spawn background worker (no PID assigned).";
+    meta.status = "failed";
+    meta.error = errMsg;
+    meta.finishedAt = new Date().toISOString();
+    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2));
+    fs.writeFileSync(resultPath, JSON.stringify({ ok: false, error: errMsg }, null, 2));
+    return meta;
+  }
 
   meta.pid = child.pid;
   fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2));
   child.unref();
 
   return meta;
+}
+
+export function getCheckpointPath(dataDir, jobId) {
+  return path.join(getJobsRoot(dataDir), String(jobId || "").trim(), "checkpoint.json");
+}
+
+export function readJobCheckpoint(dataDir, jobId) {
+  const safeId = String(jobId || "").trim();
+  if (!dataDir || !safeId) return null;
+  const p = getCheckpointPath(dataDir, safeId);
+  if (!fs.existsSync(p)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(p, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+export function writeJobCheckpoint(dataDir, jobId, checkpoint) {
+  const safeId = String(jobId || "").trim();
+  if (!dataDir || !safeId) return false;
+  const p = getCheckpointPath(dataDir, safeId);
+  try {
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, JSON.stringify(checkpoint, null, 2));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isJobPauseRequested(dataDir, jobId) {
+  const safeId = String(jobId || "").trim();
+  if (!dataDir || !safeId) return false;
+  const metaPath = path.join(getJobsRoot(dataDir), safeId, "meta.json");
+  if (!fs.existsSync(metaPath)) return false;
+  try {
+    const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+    return Boolean(meta.pauseRequested || meta.status === "paused");
+  } catch {
+    return false;
+  }
 }
 
 export function getJobStatus(dataDir, jobId) {
@@ -62,19 +262,43 @@ export function getJobStatus(dataDir, jobId) {
     return { found: false, error: `Job '${jobId}' not found.` };
   }
   const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
-  if (meta.status === "running" && meta.pid && !isPidAlive(meta.pid)) {
+  const missingPidStale =
+    !meta.pid &&
+    (!meta.createdAt || Number.isNaN(Date.parse(meta.createdAt)) || Date.now() - Date.parse(meta.createdAt) > 3000);
+  if (meta.status === "running" && (missingPidStale || (meta.pid && !isPidAlive(meta.pid)))) {
     const resultPath = path.join(jobDir, "result.json");
     if (fs.existsSync(resultPath)) {
       const res = JSON.parse(fs.readFileSync(resultPath, "utf8"));
-      meta.status = res.ok ? "completed" : "failed";
+      meta.status = res.paused ? "paused" : res.ok ? "completed" : "failed";
+      if (res.paused) meta.pauseRequested = false;
+    } else if (meta.pauseRequested) {
+      meta.status = "paused";
+      meta.pauseRequested = false;
     } else {
       meta.status = "failed";
-      meta.error = "Worker process exited unexpectedly without writing a result.";
+      meta.error = missingPidStale
+        ? "Worker process never started (missing PID)."
+        : "Worker process exited unexpectedly without writing a result.";
     }
     meta.finishedAt = meta.finishedAt || new Date().toISOString();
     fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2));
   }
-  return { found: true, ...meta };
+
+  let checkpoint = null;
+  if (meta.action === "pipeline") {
+    const cp = readJobCheckpoint(dataDir, jobId);
+    if (cp && typeof cp.totalStages === "number" && cp.totalStages > 0) {
+      const completedStages = Array.isArray(cp.completedStageResults) ? cp.completedStageResults.length : 0;
+      const nextStageIndex = typeof cp.nextStageIndex === "number" ? cp.nextStageIndex : completedStages;
+      checkpoint = {
+        completedStages,
+        totalStages: cp.totalStages,
+        nextStageIndex,
+        canResume: meta.status !== "running" && meta.status !== "completed" && nextStageIndex < cp.totalStages,
+      };
+    }
+  }
+  return { found: true, ...meta, ...(checkpoint ? { checkpoint } : {}) };
 }
 
 export function listJobs(dataDir, limit = 20) {
@@ -124,22 +348,224 @@ export function cancelJob(dataDir, jobId) {
   }
 
   if (status.pid && isPidAlive(status.pid)) {
-    try {
-      process.kill(status.pid, "SIGTERM");
-    } catch {
-      // ignore if already gone
-    }
+    killProcessTree(status.pid);
   }
 
   const metaPath = path.join(getJobsRoot(dataDir), jobId, "meta.json");
   const updated = {
     ...status,
     status: "cancelled",
+    pauseRequested: false,
     finishedAt: new Date().toISOString(),
   };
   delete updated.found;
+  delete updated.checkpoint;
   fs.writeFileSync(metaPath, JSON.stringify(updated, null, 2));
   return { found: true, jobId, cancelled: true, status: "cancelled" };
+}
+
+export function pauseJob(dataDir, jobId, { immediate = false } = {}) {
+  const status = getJobStatus(dataDir, jobId);
+  if (!status.found) return status;
+  if (status.status !== "running") {
+    return { ok: false, found: true, jobId, paused: false, status: status.status, message: `Job is not running (status=${status.status}).` };
+  }
+
+  const metaPath = path.join(getJobsRoot(dataDir), jobId, "meta.json");
+  const now = new Date().toISOString();
+
+  if (immediate) {
+    if (status.pid && isPidAlive(status.pid)) {
+      killProcessTree(status.pid);
+    }
+    // Also stop any active liveRuns bound to this jobId
+    for (const r of listLiveRuns(dataDir, 50)) {
+      if (r.status === "running" && r.jobId === jobId) {
+        stopLiveRun(dataDir, r.runId);
+      }
+    }
+    const updated = {
+      ...status,
+      status: "paused",
+      pauseRequested: false,
+      pausedAt: now,
+      finishedAt: now,
+    };
+    delete updated.found;
+    delete updated.checkpoint;
+    fs.writeFileSync(metaPath, JSON.stringify(updated, null, 2));
+    return {
+      ok: true,
+      found: true,
+      jobId,
+      paused: true,
+      immediate: true,
+      status: "paused",
+      message: "已立即中止当前阶段并暂停流水线（前序已通过阶段已保留在断点中，可随时点击续跑）。",
+    };
+  }
+
+  // Graceful pause: finish current stage then pause before next stage
+  const updated = {
+    ...status,
+    pauseRequested: true,
+    pauseRequestedAt: now,
+  };
+  delete updated.found;
+  delete updated.checkpoint;
+  fs.writeFileSync(metaPath, JSON.stringify(updated, null, 2));
+  return {
+    ok: true,
+    found: true,
+    jobId,
+    paused: false,
+    pauseRequested: true,
+    status: "running",
+    message: "已标记暂停：当前阶段执行完毕后将自动暂停并保存断点（如需立刻停下可再点「立即暂停」）。",
+  };
+}
+
+export function resumeJob(dataDir, cliEntryPath, jobId, { extraPrompt = "" } = {}) {
+  const safeId = String(jobId || "").trim();
+  const status = getJobStatus(dataDir, safeId);
+  if (!status.found) return { ok: false, ...status };
+  if (status.status === "running") {
+    return { ok: false, jobId: safeId, status: "running", error: "Job is already running." };
+  }
+
+  const jobDir = path.join(getJobsRoot(dataDir), safeId);
+  const inputPath = path.join(jobDir, "input.json");
+  const metaPath = path.join(jobDir, "meta.json");
+  const resultPath = path.join(jobDir, "result.json");
+  if (!fs.existsSync(inputPath)) {
+    return { ok: false, jobId: safeId, error: `Missing input.json for job '${safeId}'.` };
+  }
+
+  const payload = JSON.parse(fs.readFileSync(inputPath, "utf8"));
+  const action = payload.action || status.action || "delegate";
+  const trimmedExtra = String(extraPrompt || "").trim();
+  let prevRes = null;
+  if (fs.existsSync(resultPath)) {
+    try {
+      prevRes = JSON.parse(fs.readFileSync(resultPath, "utf8"));
+    } catch {
+      prevRes = null;
+    }
+  }
+
+  let resumeSummaryMsg = "已启动断点续跑！";
+  let extraReturnFields = {};
+
+  if (action === "pipeline") {
+    const totalStages = Array.isArray(payload.stages) ? payload.stages.length : 0;
+    let cp = readJobCheckpoint(dataDir, safeId);
+    if (!cp && prevRes) {
+      const approved = Array.isArray(prevRes.stages) ? prevRes.stages.filter((s) => s.ok) : [];
+      const handoff = approved.map(
+        (s) => `#### [${s.name} (已通过审查 ✅) — ${s.target} (${s.model || "default"})]\n${String(s.output || "").slice(0, 8000)}`
+      );
+      cp = {
+        nextStageIndex: approved.length,
+        totalStages: totalStages || approved.length,
+        completedStageResults: approved,
+        handoffHistory: handoff,
+        updatedAt: new Date().toISOString(),
+        statusHint: "backfilled_from_result",
+      };
+      writeJobCheckpoint(dataDir, safeId, cp);
+    }
+    if (trimmedExtra) {
+      payload.extraPrompt = [payload.extraPrompt, trimmedExtra].filter(Boolean).join("\n\n");
+    }
+    const startStage = Math.min((cp?.nextStageIndex ?? 0) + 1, Math.max(1, cp?.totalStages || totalStages || 1));
+    extraReturnFields = { resumeFromStage: startStage, totalStages: cp?.totalStages || totalStages };
+    resumeSummaryMsg = `已从第 ${startStage}/${cp?.totalStages || totalStages || "?"} 阶段断点续跑${trimmedExtra ? "（已附带补充提示词）" : ""}！`;
+  } else if (action === "council") {
+    const prevResults = Array.isArray(prevRes?.results)
+      ? prevRes.results
+      : Array.isArray(payload.resumeFromResults)
+      ? payload.resumeFromResults
+      : [];
+    if (prevResults.length > 0) {
+      payload.resumeFromResults = prevResults;
+    }
+    if (trimmedExtra) {
+      payload.extraPrompt = trimmedExtra;
+    } else {
+      delete payload.extraPrompt;
+    }
+    const reusedOk = !trimmedExtra ? prevResults.filter((r) => r?.ok).length : 0;
+    const partialKept = prevResults.filter((r) => !r?.ok && r?.output && !/^\s*\{"type"\s*:/.test(r.output)).length;
+    extraReturnFields = { reusedSucceededSeats: reusedOk, preservedPartialSeats: partialKept };
+    resumeSummaryMsg = `已续跑 Council（复用 ${reusedOk} 个已成功席位，保留 ${partialKept} 个席位的已有阶段输出${trimmedExtra ? "，已附带补充提示词" : ""}）！`;
+  } else {
+    // delegate / review
+    const prevOut = String(prevRes?.output || "").trim();
+    const isRawJson = /^\s*\{"type"\s*:/.test(prevOut);
+    const blocks = [payload.prompt || ""];
+    if (prevOut && !isRawJson) {
+      blocks.push(`### 上一轮已产出的阶段性结果（请在此基础上继续完善，避免重复已完成部分）\n${prevOut.slice(0, 8000)}`);
+    }
+    if (trimmedExtra) {
+      blocks.push(`### 用户补充提示词 / 追加指令\n${trimmedExtra}`);
+    }
+    payload.prompt = blocks.filter(Boolean).join("\n\n");
+    resumeSummaryMsg = `已带着上一轮上下文续跑 ${action} 任务${trimmedExtra ? "（已附带补充提示词）" : ""}！`;
+  }
+
+  fs.writeFileSync(inputPath, JSON.stringify(payload, null, 2));
+
+  const effectiveCwd = sanitizeCwd(payload.cwd || status.cwd || process.cwd());
+  if (fs.existsSync(resultPath)) {
+    try {
+      fs.rmSync(resultPath, { force: true });
+    } catch {
+      // ignore
+    }
+  }
+
+  const now = new Date().toISOString();
+  const updatedMeta = {
+    ...status,
+    status: "running",
+    pauseRequested: false,
+    resumedAt: now,
+    finishedAt: null,
+    error: "",
+  };
+  delete updatedMeta.found;
+  delete updatedMeta.checkpoint;
+  fs.writeFileSync(metaPath, JSON.stringify(updatedMeta, null, 2));
+
+  let child;
+  try {
+    child = spawn(process.execPath, [cliEntryPath, "_worker", jobDir], {
+      cwd: effectiveCwd,
+      env: { ...process.env, MODEL_ORCHESTRATOR_JOB_ID: safeId },
+      detached: true,
+      stdio: "ignore",
+    });
+  } catch (err) {
+    updatedMeta.status = "failed";
+    updatedMeta.error = `Failed to spawn resumed worker: ${err?.message || String(err)}`;
+    updatedMeta.finishedAt = new Date().toISOString();
+    fs.writeFileSync(metaPath, JSON.stringify(updatedMeta, null, 2));
+    return { ok: false, jobId: safeId, error: updatedMeta.error };
+  }
+
+  updatedMeta.pid = child.pid || null;
+  fs.writeFileSync(metaPath, JSON.stringify(updatedMeta, null, 2));
+  child.unref();
+
+  return {
+    ok: true,
+    resumed: true,
+    jobId: safeId,
+    status: "running",
+    pid: updatedMeta.pid,
+    ...extraReturnFields,
+    message: resumeSummaryMsg,
+  };
 }
 
 export function deleteJob(dataDir, jobId) {
@@ -153,14 +579,11 @@ export function deleteJob(dataDir, jobId) {
   }
   const status = getJobStatus(dataDir, safeId);
   if (status.found && status.status === "running" && status.pid && isPidAlive(status.pid)) {
-    try {
-      process.kill(status.pid, "SIGTERM");
-    } catch {
-      // ignore if already gone
-    }
+    killProcessTree(status.pid);
   }
   fs.rmSync(jobDir, { recursive: true, force: true });
-  return { ok: true, deleted: true, jobId: safeId };
+  const liveDeleted = deleteLiveRunsByJobId(dataDir, safeId, status);
+  return { ok: true, deleted: true, jobId: safeId, deletedLiveRuns: liveDeleted.deletedCount };
 }
 
 export function clearFinishedJobs(dataDir) {
@@ -189,15 +612,17 @@ function sanitizeRunId(runId) {
   return s;
 }
 
-export function beginLiveRun(dataDir, { target = "", model = "", action = "delegate", prompt = "", cwd = "", pid = null } = {}) {
+export function beginLiveRun(dataDir, { target = "", model = "", action = "delegate", prompt = "", cwd = "", pid = null, jobId = "" } = {}) {
   if (!dataDir) return "";
   try {
     const root = getLiveRoot(dataDir);
     fs.mkdirSync(root, { recursive: true });
     const runId = `live_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
     const now = new Date().toISOString();
+    const resolvedJobId = String(jobId || process.env.MODEL_ORCHESTRATOR_JOB_ID || "").trim();
     const meta = {
       runId,
+      jobId: resolvedJobId,
       target,
       model,
       action,
@@ -348,16 +773,65 @@ export function stopLiveRun(dataDir, runId) {
   if (!fs.existsSync(metaPath)) return { ok: false, error: `Live run '${safeId}' not found.` };
   const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
   if (meta.pid && isPidAlive(meta.pid)) {
-    try {
-      process.kill(meta.pid, "SIGTERM");
-    } catch {
-      // ignore
-    }
+    killProcessTree(meta.pid);
   }
   meta.status = "cancelled";
   meta.finishedAt = new Date().toISOString();
   fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2));
   return { ok: true, runId: safeId, status: "cancelled" };
+}
+
+export function deleteLiveRun(dataDir, runId) {
+  const safeId = sanitizeRunId(runId);
+  if (!dataDir || !safeId) return { ok: false, deleted: false, error: `Invalid liveRunId '${runId}'.` };
+  const root = getLiveRoot(dataDir);
+  const metaPath = path.join(root, `${safeId}.json`);
+  const logPath = path.join(root, `${safeId}.log`);
+  if (!fs.existsSync(metaPath) && !fs.existsSync(logPath)) {
+    return { ok: false, deleted: false, runId: safeId, error: `Live run '${safeId}' not found.` };
+  }
+  try {
+    if (fs.existsSync(metaPath)) {
+      const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+      if (meta.status === "running" && meta.pid && isPidAlive(meta.pid)) {
+        killProcessTree(meta.pid);
+      }
+    }
+  } catch {
+    // ignore metadata parse/kill errors during deletion
+  }
+  fs.rmSync(metaPath, { force: true });
+  fs.rmSync(logPath, { force: true });
+  return { ok: true, deleted: true, runId: safeId };
+}
+
+export function deleteLiveRunsByJobId(dataDir, jobId, jobMeta = null) {
+  const safeJobId = String(jobId || "").trim();
+  if (!dataDir || !safeJobId) return { ok: true, deletedCount: 0, deletedIds: [] };
+  const runs = listLiveRuns(dataDir, 200);
+  const deletedIds = [];
+  const jStart = Date.parse(jobMeta?.createdAt || "") || 0;
+  const jEnd = Date.parse(jobMeta?.finishedAt || "") || (jStart ? jStart + 3600_000 : 0);
+  const jPromptHead = String(jobMeta?.promptPreview || "").trim().slice(0, 32);
+
+  for (const r of runs) {
+    let matched = Boolean(r.jobId && r.jobId === safeJobId);
+    // Fallback for legacy liveRuns recorded before jobId tagging
+    if (!matched && !r.jobId && jStart) {
+      const rStart = Date.parse(r.startedAt || "") || 0;
+      const inWindow = rStart >= jStart - 5000 && rStart <= jEnd + 15000;
+      const sameCwd = !jobMeta?.cwd || !r.cwd || r.cwd === jobMeta.cwd;
+      const promptHit = jPromptHead && String(r.promptPreview || "").includes(jPromptHead);
+      if (inWindow && sameCwd && (promptHit || (jobMeta?.target && r.target === jobMeta.target))) {
+        matched = true;
+      }
+    }
+    if (matched) {
+      const res = deleteLiveRun(dataDir, r.runId);
+      if (res.deleted) deletedIds.push(r.runId);
+    }
+  }
+  return { ok: true, deletedCount: deletedIds.length, deletedIds };
 }
 
 export function clearFinishedLiveRuns(dataDir) {

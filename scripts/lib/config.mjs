@@ -514,3 +514,39 @@ export function savePipelineDraft(dataDir, draft = {}) {
   fs.writeFileSync(getPipelineDraftPath(dataDir), JSON.stringify(payload, null, 2), "utf8");
   return payload;
 }
+
+export function getCouncilDraftPath(dataDir) {
+  return path.join(dataDir, "council-draft.json");
+}
+
+export function loadCouncilDraft(dataDir) {
+  const p = getCouncilDraftPath(dataDir);
+  if (!fs.existsSync(p)) return null;
+  try {
+    const data = JSON.parse(fs.readFileSync(p, "utf8"));
+    return data && typeof data === "object" ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCouncilDraft(dataDir, draft = {}) {
+  fs.mkdirSync(dataDir, { recursive: true });
+  const rawMembers = Array.isArray(draft.members) ? draft.members.slice(0, 8) : [];
+  const normalizedMembers = rawMembers.map((m, idx) => ({
+    target: String(m?.target || "").trim(),
+    model: String(m?.model || "").trim(),
+    effort: String(m?.effort || "").trim(),
+    role: String(m?.role || `评审视角 #${idx + 1}`).trim(),
+  }));
+  const payload = {
+    updatedAt: new Date().toISOString(),
+    prompt: typeof draft.prompt === "string" ? draft.prompt : undefined,
+    systemPrompt: typeof draft.systemPrompt === "string" ? draft.systemPrompt : undefined,
+    cwd: typeof draft.cwd === "string" ? draft.cwd : undefined,
+    note: String(draft.note || "").trim(),
+    members: normalizedMembers,
+  };
+  fs.writeFileSync(getCouncilDraftPath(dataDir), JSON.stringify(payload, null, 2), "utf8");
+  return payload;
+}

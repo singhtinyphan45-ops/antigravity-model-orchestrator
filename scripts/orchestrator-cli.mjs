@@ -49,6 +49,7 @@ async function runWorker(jobDir) {
 
   const payload = JSON.parse(fs.readFileSync(inputPath, "utf8"));
   const dataDir = payload.dataDir || resolveDataDir();
+  const jobId = path.basename(jobDir);
 
   let result;
   try {
@@ -57,7 +58,7 @@ async function runWorker(jobDir) {
     } else if (payload.action === "council") {
       result = await runCouncil(dataDir, payload);
     } else if (payload.action === "pipeline") {
-      result = await runPipeline(dataDir, payload);
+      result = await runPipeline(dataDir, { ...payload, _jobId: jobId, _jobDir: jobDir });
     } else {
       result = await executeTarget(dataDir, payload);
     }
@@ -68,7 +69,14 @@ async function runWorker(jobDir) {
   fs.writeFileSync(resultPath, JSON.stringify(result, null, 2));
   if (fs.existsSync(metaPath)) {
     const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
-    meta.status = result.ok ? "completed" : "failed";
+    if (result.paused) {
+      meta.status = "paused";
+      meta.pauseRequested = false;
+      meta.pausedAt = new Date().toISOString();
+    } else {
+      meta.status = result.ok ? "completed" : "failed";
+      meta.pauseRequested = false;
+    }
     meta.finishedAt = new Date().toISOString();
     fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2));
   }

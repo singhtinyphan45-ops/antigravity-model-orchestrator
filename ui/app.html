@@ -158,10 +158,14 @@
               <option value="3">最多打回 3 次 (共 4 轮)</option>
             </select>
           </div>
-          <div class="flex flex-col justify-end pb-1">
+          <div class="flex flex-col justify-end gap-1 pb-0.5">
             <label class="flex items-center gap-1.5 cursor-pointer">
               <input type="checkbox" id="taskBg" onchange="updateTaskPreview()" />
               <span>后台异步执行 (background: true)</span>
+            </label>
+            <label class="flex items-center gap-1.5 cursor-pointer">
+              <input type="checkbox" id="taskAutoReportChat" checked />
+              <span class="text-[var(--primary)] font-medium">完成后自动将结果发送到当前会话</span>
             </label>
           </div>
         </div>
@@ -230,22 +234,69 @@
     <!-- ===================================================================== -->
     <section id="panel-council" class="hidden space-y-3 text-xs">
       <div class="p-3 rounded-lg bg-[var(--card)] border border-[var(--border)] space-y-2.5">
-        <div class="font-semibold text-sm">⚖️ 多模型评审团并行会诊 (Model Council — 支持每个参会者独立选型号与思考等级)</div>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="font-semibold text-sm">⚖️ 多模型评审团并行会诊 (Model Council — 自由增删席位、任选调用商与型号)</div>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <label class="flex items-center gap-1 text-[11px] text-[var(--muted-foreground)]">
+              <span>席位个数:</span>
+              <select id="councilCountSelect" onchange="setCouncilMemberCount(Number(this.value))" class="px-1.5 py-1 rounded bg-[var(--background)] border border-[var(--border)] font-mono text-[11px] text-[var(--foreground)]">
+                <option value="2">2 个</option>
+                <option value="3">3 个</option>
+                <option value="4">4 个</option>
+                <option value="5">5 个</option>
+                <option value="6">6 个</option>
+              </select>
+            </label>
+            <button onclick="fillReadyCouncilMembers()" class="px-2 py-1 rounded bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)]">⚡ 载入全部已就绪</button>
+            <button onclick="addCouncilMember()" class="px-2.5 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-medium">＋ 添加席位</button>
+          </div>
+        </div>
         <div id="councilRows" class="space-y-1.5"></div>
 
-        <div>
-          <label class="block text-[var(--muted-foreground)] mb-1">全局共享系统指令 (systemPrompt 可选)</label>
-          <input id="councilSystem" placeholder="如：请分点列出方案优缺点、核心风险与最终建议" class="w-full px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)]" />
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label class="block text-[var(--muted-foreground)] mb-1">目标工作区目录 (cwd — 填入项目路径以便各模型读取文件)</label>
+            <input id="councilCwd" oninput="updateCouncilOutput()" placeholder="如 F:\my-project（留空将尝试自动从议题路径或任务目录推断）" class="w-full px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] font-mono" />
+          </div>
+          <div>
+            <label class="block text-[var(--muted-foreground)] mb-1">全局共享系统指令 (systemPrompt 可选)</label>
+            <input id="councilSystem" placeholder="如：请分点列出方案优缺点、核心风险与最终建议" class="w-full px-2.5 py-1.5 rounded bg-[var(--background)] border border-[var(--border)]" />
+          </div>
         </div>
 
         <div>
-          <label class="block text-[var(--muted-foreground)] mb-1">会诊议题 / 方案对比问题 (prompt)</label>
-          <textarea id="councilPrompt" rows="3" oninput="updateCouncilOutput()" class="w-full p-2 rounded bg-[var(--background)] border border-[var(--border)] font-mono">请对比当前方案在并发性能、可维护性与安全边界上的优缺点，并给出改进建议。</textarea>
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
+            <label class="block text-[var(--muted-foreground)]">会诊议题 / 方案对比问题 (prompt)</label>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span id="councilAutoFillStatus" class="text-[11px] text-[var(--muted-foreground)]"></span>
+              <button onclick="autoFillCouncilFromPrompt()" id="btnAutoFillCouncil" class="px-2.5 py-1 rounded font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90">
+                ✨ 让会话 AI 思考并填充评审团
+              </button>
+              <button onclick="syncCouncilDraftNow()" id="btnSyncCouncilDraft" title="拉取会话 AI 刚写入的评审团草稿" class="px-2 py-1 rounded bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)]">
+                📥 同步 AI 填充
+              </button>
+            </div>
+          </div>
+          <textarea id="councilPrompt" rows="3" oninput="updateCouncilOutput()" class="w-full p-2 rounded bg-[var(--background)] border border-[var(--border)] font-mono" placeholder="输入需要多模型会诊的架构问题、技术选型或评审议题...">请对比当前方案在并发性能、可维护性与安全边界上的优缺点，并给出改进建议。</textarea>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-4 text-[11px]">
+          <label class="flex items-center gap-1.5 cursor-pointer">
+            <input type="checkbox" id="councilBg" />
+            <span>后台异步执行 (background: true)</span>
+          </label>
+          <label class="flex items-center gap-1.5 cursor-pointer">
+            <input type="checkbox" id="councilAutoReportChat" checked />
+            <span class="text-[var(--primary)] font-medium">完成后自动将评审结果发送到当前会话</span>
+          </label>
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
           <button onclick="executeCouncilNow()" id="btnRunCouncilNow" class="px-4 py-2 rounded font-semibold bg-[var(--success)] text-white hover:opacity-90">
             ⚡ 立即并行召集评审团 (直调后端)
+          </button>
+          <button onclick="sendCouncilToChat()" id="btnSendCouncilToChat" class="px-3 py-2 rounded font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90">
+            💬 发送指令到当前对话
           </button>
           <button onclick="copyText('councilChatPreview', this)" class="px-3 py-2 rounded bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)]">
             📋 复制评审团对话指令
@@ -359,6 +410,25 @@
         </div>
       </div>
 
+      <!-- Token Usage & Antigravity Quota Monitor -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div class="p-3 rounded-lg bg-[var(--card)] border border-[var(--border)] space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-semibold text-sm">🪙 各模型累计 Token 消耗</span>
+            <span id="tokenGrandTotalBadge" class="px-2 py-0.5 rounded-full text-[10.5px] font-mono bg-[var(--background)] border border-[var(--border)] text-[var(--primary)]">0 tok</span>
+          </div>
+          <div id="tokenSummaryArea" class="space-y-1.5 max-h-48 overflow-y-auto"></div>
+        </div>
+
+        <div class="p-3 rounded-lg bg-[var(--card)] border border-[var(--border)] space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-semibold text-sm">⚡ Antigravity 账号实时配额 (agy usage)</span>
+            <button onclick="refreshAntigravityQuota()" id="btnRefreshQuota" class="px-2 py-0.5 rounded bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)] text-[11px]">↻ 刷新配额</button>
+          </div>
+          <div id="agyQuotaArea" class="space-y-2"></div>
+        </div>
+      </div>
+
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div class="p-3 rounded-lg bg-[var(--card)] border border-[var(--border)] space-y-2">
           <div class="flex items-center justify-between gap-2">
@@ -368,14 +438,14 @@
               <button onclick="refreshJobs()" id="btnRefreshJobs" class="px-2 py-1 rounded bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)]">↻ 刷新队列</button>
             </div>
           </div>
-          <div class="text-[11px] text-[var(--muted-foreground)]">点击任意任务卡片，右侧即刻展示该任务的调用耗时分析；删除后两侧同步移除。</div>
+          <div class="text-[11px] text-[var(--muted-foreground)]">点击任意任务卡片，右侧即刻展示该任务的调用耗时与 Token 分析；删除后两侧同步移除。</div>
           <div id="jobsStatusBanner" class="hidden text-[11px] px-2.5 py-1.5 rounded border"></div>
           <div id="jobsListArea" class="space-y-2 max-h-[460px] overflow-y-auto"></div>
         </div>
 
         <div class="p-3 rounded-lg bg-[var(--card)] border border-[var(--border)] space-y-2">
           <div class="flex items-center justify-between gap-2">
-            <span class="font-semibold text-sm">📈 单任务调用耗时分析</span>
+            <span class="font-semibold text-sm">📈 单任务耗时与 Token 分析</span>
             <select id="historyTaskSelect" onchange="selectUnifiedTask(this.value)" class="max-w-[220px] px-2 py-1 rounded bg-[var(--background)] border border-[var(--border)] font-mono text-[11px]"></select>
           </div>
           <div id="historyLatencyChart"></div>
@@ -458,6 +528,25 @@
       <div class="flex justify-end gap-2 pt-1">
         <button onclick="closeConfigModal()" class="px-3 py-1.5 rounded bg-[var(--background)] border border-[var(--border)]">取消</button>
         <button onclick="saveProviderConfigNow()" class="px-3 py-1.5 rounded bg-[var(--success)] text-white font-medium">💾 保存配置 (写盘生效)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Resume / Follow-up Prompt Modal -->
+  <div id="resumeJobModal" class="hidden fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onclick="if(event.target===this) closeResumeModal()">
+    <div class="w-full max-w-lg rounded-lg bg-[var(--card)] border border-[var(--border)] shadow-xl p-4 space-y-3 text-xs">
+      <div class="flex items-center justify-between">
+        <span class="font-semibold text-sm">▶️ 续跑任务 / 补充提示词</span>
+        <button onclick="closeResumeModal()" class="px-2 py-0.5 rounded hover:bg-[var(--background)] text-[var(--muted-foreground)]">✕</button>
+      </div>
+      <div id="resumeModalInfo" class="p-2 rounded bg-[var(--background)] border border-[var(--border)] text-[11px] text-[var(--muted-foreground)] leading-relaxed"></div>
+      <div class="space-y-1">
+        <label class="block font-medium text-[11px]">补充提示词 / 追加要求（可选，留空则直接保留已有产出原样续跑）：</label>
+        <textarea id="resumeExtraPromptInput" rows="4" placeholder="例如：请跳过已排查完的工段100-200，重点补充工段600的HCN销毁率核算；或者直接留空点击开始续跑..." class="w-full px-2.5 py-2 rounded bg-[var(--background)] border border-[var(--border)] text-xs font-sans focus:outline-none focus:border-[var(--primary)]"></textarea>
+      </div>
+      <div class="flex justify-end gap-2 pt-1">
+        <button onclick="closeResumeModal()" class="px-3 py-1.5 rounded bg-[var(--background)] border border-[var(--border)] hover:border-[var(--primary)]">取消</button>
+        <button onclick="confirmResumeJob()" id="btnConfirmResume" class="px-3 py-1.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90">▶️ 开始续跑</button>
       </div>
     </div>
   </div>
@@ -742,7 +831,7 @@
       if (inIframe) {
         sendMcpRequest("ui/initialize", {
           protocolVersion: "2026-01-26",
-          appInfo: { name: "Model Orchestrator Console", version: "2.1.0" },
+          appInfo: { name: "Model Orchestrator Console", version: "2.2.0" },
           appCapabilities: {},
           capabilities: {},
         }, 3000)
@@ -902,6 +991,12 @@
         const draftTs = data.pipelineDraft.updatedAt || "";
         if (draftTs && draftTs !== state.lastAppliedDraftAt) {
           applyPipelineDraftToUi(data.pipelineDraft, false);
+        }
+      }
+      if (data.councilDraft && Array.isArray(data.councilDraft.members) && data.councilDraft.members.length > 0) {
+        const cTs = data.councilDraft.updatedAt || "";
+        if (cTs && cTs !== state.lastAppliedCouncilDraftAt) {
+          applyCouncilDraftToUi(data.councilDraft, false);
         }
       }
       if (data.configPath) {
@@ -1496,7 +1591,7 @@
         .join(" ➔ ");
 
       document.getElementById("taskChatPreview").textContent =
-        `请按以下流程执行任务：「${task}」${cwd ? `（工作目录 "${cwd}"）` : ""}${verifyCmd ? `（验证门禁命令 "${verifyCmd}"）` : ""}。流程编排：${flowDesc}。`;
+        `请调用 model-orchestrator 的 run_pipeline（请开启 background: true 以避开 300 秒同步超时并启用断点续跑与实时监视）执行任务：「${task}」${cwd ? `（工作目录 "${cwd}"）` : ""}${verifyCmd ? `（验证门禁命令 "${verifyCmd}"）` : ""}。流程编排：${flowDesc}。`;
 
       const stagesPayload = buildStagesPayload();
       document.getElementById("taskCliPreview").textContent =
@@ -1598,20 +1693,36 @@
           });
 
           if (res.jobId && res.status === "running") {
-            outBox.innerHTML = `<div class="p-3 rounded bg-[var(--background)] border border-[var(--warning)] text-[var(--warning)]">⏳ 后台异步任务已启动：<b>${escapeHtml(res.jobId)}</b>（可在「后台任务与耗时监控」页签追踪进度）</div>`;
+            if (document.getElementById("taskAutoReportChat")?.checked) trackAutoReportJob(res.jobId);
+            outBox.innerHTML = `<div class="p-3 rounded bg-[var(--background)] border border-[var(--warning)] text-[var(--warning)]">⏳ 后台异步任务已启动：<b>${escapeHtml(res.jobId)}</b>（可在「后台任务与耗时监控」页签追踪进度${document.getElementById("taskAutoReportChat")?.checked ? "，完成后将自动同步到当前会话" : ""}）</div>`;
             refreshAll();
             return;
           }
 
+          const tokBadge = formatUsageBadge(res.usage);
+          const reportText = [
+            `【Model Orchestrator 执行完成】${res.target} (${res.model}${s.effort ? ` · ${s.effort}` : ""}) · ${res.ok ? "成功 ✅" : "失败 ❌"} · ${res.durationMs || 0}ms${tokBadge ? ` · ${tokBadge}` : ""}`,
+            `任务：${task.slice(0, 200)}`,
+            "",
+            String(res.output || res.error || "(无输出)").slice(0, 6000),
+          ].join("\n");
+          state.lastResultReportText = reportText;
+
           outBox.innerHTML = `
             <div class="p-3 rounded-lg bg-[var(--background)] border border-[var(--border)] space-y-2">
-              <div class="flex items-center justify-between border-b border-[var(--border)] pb-1.5">
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] pb-1.5">
                 <span class="font-semibold">${escapeHtml(res.target)} (${escapeHtml(res.model)}${s.effort ? " · 🧠 " + escapeHtml(s.effort) : ""}) 执行结果</span>
-                <span class="px-2 py-0.5 rounded font-mono ${res.ok ? "text-[var(--success)]" : "text-[var(--error)]"}">${res.ok ? "✓ 成功" : "✕ 失败"} · ${res.durationMs || 0} ms</span>
+                <div class="flex items-center gap-2">
+                  <span class="px-2 py-0.5 rounded font-mono ${res.ok ? "text-[var(--success)]" : "text-[var(--error)]"}">${res.ok ? "✓ 成功" : "✕ 失败"} · ${res.durationMs || 0} ms${tokBadge ? " · " + escapeHtml(tokBadge) : ""}</span>
+                  <button onclick="pushLastResultToChat(this)" class="px-2 py-0.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)] text-[11px] font-medium hover:opacity-90">💬 同步到当前会话</button>
+                </div>
               </div>
               <pre class="font-mono text-xs whitespace-pre-wrap break-words max-h-96 overflow-y-auto">${escapeHtml(res.output || res.error || "(无输出)")}</pre>
             </div>
           `;
+          if (document.getElementById("taskAutoReportChat")?.checked) {
+            pushResultToChat(reportText, null, true);
+          }
           refreshAll();
           return;
         }
@@ -1627,7 +1738,8 @@
         });
 
         if (res.jobId && res.status === "running") {
-          outBox.innerHTML = `<div class="p-3 rounded bg-[var(--background)] border border-[var(--warning)] text-[var(--warning)]">⏳ 后台协同流水线已启动：<b>${escapeHtml(res.jobId)}</b></div>`;
+          if (document.getElementById("taskAutoReportChat")?.checked) trackAutoReportJob(res.jobId);
+          outBox.innerHTML = `<div class="p-3 rounded bg-[var(--background)] border border-[var(--warning)] text-[var(--warning)]">⏳ 后台协同流水线已启动：<b>${escapeHtml(res.jobId)}</b>${document.getElementById("taskAutoReportChat")?.checked ? "（完成后将自动同步到当前会话）" : ""}</div>`;
           refreshAll();
           return;
         }
@@ -1657,16 +1769,37 @@
           })
           .join("");
 
+        const lastStage = (res.stages || [])[(res.stages || []).length - 1];
+        const stageBriefs = (res.stages || [])
+          .map((st, idx) => `- 环节 #${idx + 1} ${st.name} (${st.target}/${st.model}): ${st.gateVerdict} · ${st.durationMs || 0}ms${st.reworkedCount ? ` · 返工${st.reworkedCount}次` : ""}`)
+          .join("\n");
+        const pipeReport = [
+          `【Model Orchestrator 流水线完成】${res.ok ? "全部通过 ✅" : "被关卡拦截/中断 ⚠️"} · 总耗时 ${res.durationMs || 0}ms · 返工 ${res.totalReworks || 0}次`,
+          `任务：${task.slice(0, 200)}`,
+          res.haltReason ? `中断原因：${res.haltReason}` : "",
+          stageBriefs,
+          lastStage?.output ? `\n最终产出：\n${String(lastStage.output).slice(0, 5000)}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n");
+        state.lastResultReportText = pipeReport;
+
         outBox.innerHTML = `
           <div class="p-3 rounded-lg bg-[var(--background)] border border-[var(--border)] space-y-2.5">
-            <div class="flex items-center justify-between">
+            <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="font-semibold text-sm">${res.ok ? "✅ 流水线全部环节通过质量关卡" : "⚠️ 流水线被质量关卡拦截或中断"}</span>
-              <span class="font-mono text-[var(--muted-foreground)]">总耗时: ${res.durationMs || 0} ms · 累计打回返工: ${res.totalReworks || 0} 次</span>
+              <div class="flex items-center gap-2">
+                <span class="font-mono text-[var(--muted-foreground)]">总耗时: ${res.durationMs || 0} ms · 累计打回返工: ${res.totalReworks || 0} 次</span>
+                <button onclick="pushLastResultToChat(this)" class="px-2 py-0.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)] text-[11px] font-medium hover:opacity-90">💬 同步到当前会话</button>
+              </div>
             </div>
             ${res.haltReason ? `<div class="p-2 rounded bg-[var(--card)] text-[var(--error)] font-medium">${escapeHtml(res.haltReason)}</div>` : ""}
             ${stagesHtml}
           </div>
         `;
+        if (document.getElementById("taskAutoReportChat")?.checked) {
+          pushResultToChat(pipeReport, null, true);
+        }
         refreshAll();
       } catch (err) {
         outBox.innerHTML = `<div class="p-3 rounded bg-[var(--background)] border border-[var(--error)] text-[var(--error)]">执行出错: ${escapeHtml(err.message)}</div>`;
@@ -1674,6 +1807,182 @@
         btn.disabled = false;
         btn.innerHTML = "▶ 立即执行任务 (直调后端)";
       }
+    }
+
+    async function pushResultToChat(text, btn = null, silentFallback = false) {
+      if (!text) return false;
+      if (state.mode === "mcp-app") {
+        if (btn) {
+          btn.disabled = true;
+          btn.textContent = "发送中...";
+        }
+        try {
+          await sendMcpRequest(
+            "ui/message",
+            {
+              role: "user",
+              content: { type: "text", text },
+            },
+            2000
+          );
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = "✓ 已同步到当前会话";
+            setTimeout(() => { btn.textContent = "💬 同步到当前会话"; }, 1800);
+          }
+          return true;
+        } catch {
+          if (btn) btn.disabled = false;
+        }
+      }
+      if (silentFallback) return false;
+      const copied = await copyToClipboard(text);
+      if (btn) {
+        btn.textContent = copied ? "✓ 已复制结果(请粘贴)" : "⚠️ 复制失败";
+        setTimeout(() => { btn.textContent = "💬 同步到当前会话"; }, 1800);
+      }
+      return copied;
+    }
+
+    async function pushLastResultToChat(btn) {
+      await pushResultToChat(state.lastResultReportText || "", btn, false);
+    }
+
+    const AUTO_REPORT_STORAGE_KEY = "mo_auto_report_job_ids";
+    let autoReportPollTimer = null;
+
+    function loadAutoReportJobIds() {
+      try {
+        const raw = localStorage.getItem(AUTO_REPORT_STORAGE_KEY);
+        const arr = raw ? JSON.parse(raw) : [];
+        return new Set(Array.isArray(arr) ? arr.filter(Boolean) : []);
+      } catch {
+        return new Set();
+      }
+    }
+
+    function saveAutoReportJobIds(set) {
+      try {
+        localStorage.setItem(AUTO_REPORT_STORAGE_KEY, JSON.stringify([...set]));
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    function trackAutoReportJob(jobId) {
+      if (!jobId) return;
+      const set = loadAutoReportJobIds();
+      set.add(jobId);
+      saveAutoReportJobIds(set);
+      ensureAutoReportWatcher();
+    }
+
+    function formatBackgroundJobReport(jobId, meta, result) {
+      const action = meta?.action || "task";
+      if (action === "council" && Array.isArray(result?.results)) {
+        return [
+          `【Model Orchestrator 后台多模型评审团完成】任务 ${jobId}（${result.succeeded}/${result.total} 成功 · ${((result.durationMs || 0) / 1000).toFixed(1)}s）`,
+          `议题：${String(meta?.promptPreview || "").slice(0, 180)}`,
+          ...result.results.map(
+            (r, i) =>
+              `\n### 席位 #${i + 1} · ${r.target} (${r.model || "default"}) · ${r.ok ? `${((r.durationMs || 0) / 1000).toFixed(1)}s ✅` : "失败 ❌"}\n${String(
+                r.output || r.error || "(无输出)"
+              ).slice(0, 2200)}`
+          ),
+        ].join("\n");
+      }
+      if (action === "pipeline" && Array.isArray(result?.stages)) {
+        return [
+          `【Model Orchestrator 后台协同流水线完成】任务 ${jobId}（${result.succeededStages}/${result.totalStages} 通过 · ${result.ok ? "全部达标 ✅" : "中止/失败 ⚠️"} · ${((result.durationMs || 0) / 1000).toFixed(1)}s）`,
+          result.haltReason ? `说明：${result.haltReason}` : "",
+          ...result.stages.map(
+            (s, i) =>
+              `- #${i + 1} ${s.name || s.target} (${s.target}/${s.model || "default"}): ${s.gateVerdict || (s.ok ? "APPROVE" : "FAILED")} (${((s.durationMs || 0) / 1000).toFixed(1)}s)`
+          ),
+        ]
+          .filter(Boolean)
+          .join("\n");
+      }
+      return [
+        `【Model Orchestrator 后台任务完成】${jobId} · ${meta?.target || result?.target || action} · ${result?.ok ? "成功 ✅" : "失败 ❌"}`,
+        String(result?.output || result?.error || "(无输出)").slice(0, 5000),
+      ].join("\n\n");
+    }
+
+    async function checkAutoReportJobs(jobsList) {
+      if (state.mode === "preview") return;
+      const tracked = loadAutoReportJobIds();
+      if (tracked.size === 0) {
+        if (autoReportPollTimer) {
+          clearInterval(autoReportPollTimer);
+          autoReportPollTimer = null;
+        }
+        return;
+      }
+      let jobs = Array.isArray(jobsList) ? jobsList : state.jobs;
+      if (!Array.isArray(jobs) || jobs.length === 0) {
+        try {
+          const st = await callTool("job_status", {});
+          if (Array.isArray(st?.jobs)) {
+            state.jobs = st.jobs;
+            jobs = st.jobs;
+          }
+        } catch {
+          return;
+        }
+      }
+      const byId = new Map((jobs || []).map((j) => [j.jobId, j]));
+      let changed = false;
+      for (const jobId of [...tracked]) {
+        const meta = byId.get(jobId);
+        if (!meta) {
+          tracked.delete(jobId);
+          changed = true;
+          continue;
+        }
+        if (meta.status === "running" || meta.status === "paused") continue;
+        tracked.delete(jobId);
+        changed = true;
+        saveAutoReportJobIds(tracked);
+        if (meta.status === "cancelled") continue;
+        try {
+          const detail = await callTool("job_result", { jobId });
+          if (detail?.ready && detail?.result) {
+            const reportText = formatBackgroundJobReport(jobId, detail.meta || meta, detail.result);
+            state.lastResultReportText = reportText;
+            const sent = await pushResultToChat(reportText, null, true);
+            if (sent) {
+              setJobsBanner(`💬 后台任务 ${jobId} 已完成，结果已自动发送到当前会话`, "success");
+            }
+          }
+        } catch {
+          // ignore auto-report fetch failure
+        }
+      }
+      if (changed) saveAutoReportJobIds(tracked);
+      if (tracked.size === 0 && autoReportPollTimer) {
+        clearInterval(autoReportPollTimer);
+        autoReportPollTimer = null;
+      }
+    }
+
+    function ensureAutoReportWatcher() {
+      if (autoReportPollTimer || state.mode === "preview") return;
+      if (loadAutoReportJobIds().size === 0) return;
+      autoReportPollTimer = setInterval(async () => {
+        if (loadAutoReportJobIds().size === 0) {
+          clearInterval(autoReportPollTimer);
+          autoReportPollTimer = null;
+          return;
+        }
+        try {
+          const st = await callTool("job_status", {});
+          if (Array.isArray(st?.jobs)) state.jobs = st.jobs;
+          await checkAutoReportJobs(st?.jobs);
+        } catch {
+          // ignore transient poll errors
+        }
+      }, 4000);
     }
 
     async function sendTaskToChat() {
@@ -1924,38 +2233,400 @@
     }
 
     // =========================================================================
-    // Multi-Model Council (Real Execution via callTool("run_council"))
+    // Multi-Model Council (Custom Member Count & Any Provider Selection)
     // =========================================================================
+    const COUNCIL_DEFAULT_ROLES = [
+      "务实实现与边界条件专家",
+      "系统架构与可维护性专家",
+      "深度推理与算法性能专家",
+      "安全审计与对抗挑刺专家",
+      "主控全局架构与综合裁判视角",
+      "独立技术评审员",
+    ];
+
+    function ensureCouncilMembersInitialized() {
+      if (Array.isArray(state.councilMembers) && state.councilMembers.length > 0) return;
+      const ready = (state.providers || []).filter((p) => p.available && p.id !== "ollama");
+      const preferred = ready.length >= 2 ? ready.slice(0, 3) : (state.providers || []).slice(0, 3);
+      state.councilMembers = preferred.map((p, idx) => ({
+        target: p.id,
+        model: p.defaultModel || (p.models?.[0]?.id ?? ""),
+        effort: getEffortsForModel(p.id, p.defaultModel).defaultEffort || p.defaultEffort || "",
+        role: COUNCIL_DEFAULT_ROLES[idx % COUNCIL_DEFAULT_ROLES.length],
+      }));
+    }
+
+    function pickNextCouncilProvider(existingMembers) {
+      const used = new Set((existingMembers || []).map((m) => m.target));
+      const providers = state.providers || [];
+      return (
+        providers.find((p) => p.available && p.id !== "ollama" && !used.has(p.id)) ||
+        providers.find((p) => !used.has(p.id)) ||
+        providers.find((p) => p.available) ||
+        providers[0]
+      );
+    }
+
+    function addCouncilMember() {
+      ensureCouncilMembersInitialized();
+      const nextProv = pickNextCouncilProvider(state.councilMembers);
+      if (!nextProv) return;
+      const idx = state.councilMembers.length;
+      const model = nextProv.defaultModel || (nextProv.models?.[0]?.id ?? "");
+      state.councilMembers.push({
+        target: nextProv.id,
+        model,
+        effort: getEffortsForModel(nextProv.id, model).defaultEffort || nextProv.defaultEffort || "",
+        role: COUNCIL_DEFAULT_ROLES[idx % COUNCIL_DEFAULT_ROLES.length],
+      });
+      renderCouncilRows();
+    }
+
+    function removeCouncilMember(idx) {
+      ensureCouncilMembersInitialized();
+      if (state.councilMembers.length <= 1) return;
+      state.councilMembers.splice(idx, 1);
+      renderCouncilRows();
+    }
+
+    function setCouncilMemberCount(count) {
+      ensureCouncilMembersInitialized();
+      const targetCount = Math.max(1, Math.min(8, Number(count) || 2));
+      while (state.councilMembers.length < targetCount) {
+        const nextProv = pickNextCouncilProvider(state.councilMembers);
+        if (!nextProv) break;
+        const idx = state.councilMembers.length;
+        const model = nextProv.defaultModel || (nextProv.models?.[0]?.id ?? "");
+        state.councilMembers.push({
+          target: nextProv.id,
+          model,
+          effort: getEffortsForModel(nextProv.id, model).defaultEffort || nextProv.defaultEffort || "",
+          role: COUNCIL_DEFAULT_ROLES[idx % COUNCIL_DEFAULT_ROLES.length],
+        });
+      }
+      if (state.councilMembers.length > targetCount) {
+        state.councilMembers = state.councilMembers.slice(0, targetCount);
+      }
+      renderCouncilRows();
+    }
+
+    function fillReadyCouncilMembers() {
+      const ready = (state.providers || []).filter((p) => p.available && p.id !== "ollama");
+      const list = ready.length > 0 ? ready : (state.providers || []).slice(0, 3);
+      state.councilMembers = list.map((p, idx) => {
+        const model = p.defaultModel || (p.models?.[0]?.id ?? "");
+        return {
+          target: p.id,
+          model,
+          effort: getEffortsForModel(p.id, model).defaultEffort || p.defaultEffort || "",
+          role: COUNCIL_DEFAULT_ROLES[idx % COUNCIL_DEFAULT_ROLES.length],
+        };
+      });
+      renderCouncilRows();
+    }
+
+    function onCouncilMemberChange(idx, field, val) {
+      ensureCouncilMembersInitialized();
+      const m = state.councilMembers[idx];
+      if (!m) return;
+      m[field] = val;
+      if (field === "target") {
+        if (!val) {
+          m.model = "";
+          m.effort = "";
+        } else {
+          const p = (state.providers || []).find((x) => x.id === val) || state.providers[0];
+          m.model = p?.defaultModel || (p?.models?.[0]?.id ?? "");
+          m.effort = getEffortsForModel(val, m.model).defaultEffort || p?.defaultEffort || "";
+        }
+        renderCouncilRows();
+        return;
+      }
+      if (field === "model") {
+        const { efforts, defaultEffort } = getEffortsForModel(m.target, val);
+        if (!efforts.includes(m.effort)) m.effort = defaultEffort;
+        renderCouncilRows();
+        return;
+      }
+      updateCouncilOutput();
+    }
+
+    function applyCouncilDraftToUi(draft, announce = true) {
+      if (!draft || !Array.isArray(draft.members) || draft.members.length === 0) return false;
+      state.lastAppliedCouncilDraftAt = draft.updatedAt || new Date().toISOString();
+      state.councilMembers = draft.members.map((m, idx) => {
+        const target = m.target || "";
+        const prov = target ? (state.providers || []).find((p) => p.id === target) : null;
+        const model = target ? (m.model || prov?.defaultModel || "") : "";
+        const effort = target ? (m.effort || getEffortsForModel(target, model).defaultEffort || "") : "";
+        return {
+          target,
+          model,
+          effort,
+          role: m.role || COUNCIL_DEFAULT_ROLES[idx % COUNCIL_DEFAULT_ROLES.length],
+        };
+      });
+
+      const sysEl = document.getElementById("councilSystem");
+      if (sysEl && typeof draft.systemPrompt === "string" && draft.systemPrompt.trim()) {
+        sysEl.value = draft.systemPrompt.trim();
+      }
+      const cwdEl = document.getElementById("councilCwd");
+      if (cwdEl && typeof draft.cwd === "string" && draft.cwd.trim() && !cwdEl.value.trim()) {
+        cwdEl.value = draft.cwd.trim();
+      }
+
+      renderCouncilRows();
+
+      if (state.councilDraftPollTimer) {
+        clearInterval(state.councilDraftPollTimer);
+        state.councilDraftPollTimer = null;
+      }
+
+      const statusEl = document.getElementById("councilAutoFillStatus");
+      if (statusEl && announce) {
+        const pending = state.councilMembers.filter((m) => !m.target).length;
+        statusEl.className = "text-[11px] text-[var(--success)] font-medium";
+        statusEl.textContent = `✓ 已载入 AI 规划的 ${state.councilMembers.length} 个评审席位${pending ? `（${pending} 个待选模型）` : ""}`;
+      }
+      return true;
+    }
+
+    async function syncCouncilDraftNow(silent = false) {
+      const btn = document.getElementById("btnSyncCouncilDraft");
+      const statusEl = document.getElementById("councilAutoFillStatus");
+      if (!silent && btn) {
+        btn.disabled = true;
+        btn.innerHTML = `<span class="spinner"></span> 同步中...`;
+      }
+      try {
+        const data = await callTool("open_dashboard", {});
+        const draft = data?.councilDraft;
+        if (draft && Array.isArray(draft.members) && draft.members.length > 0) {
+          const isNew = !silent || (draft.updatedAt && draft.updatedAt !== state.lastAppliedCouncilDraftAt);
+          if (isNew) applyCouncilDraftToUi(draft, true);
+        } else if (!silent && statusEl) {
+          statusEl.className = "text-[11px] text-[var(--muted-foreground)]";
+          statusEl.textContent = "暂无新的 AI 评审团草稿，请先等待会话 AI 回复完成。";
+        }
+      } catch {
+        if (!silent && statusEl) {
+          statusEl.className = "text-[11px] text-[var(--warning)]";
+          statusEl.textContent = "⚠️ 未连接 MCP 后端，无法同步草稿";
+        }
+      } finally {
+        if (!silent && btn) {
+          btn.disabled = false;
+          btn.textContent = "📥 同步 AI 填充";
+        }
+      }
+    }
+
+    function startCouncilDraftPolling() {
+      if (state.councilDraftPollTimer) {
+        clearInterval(state.councilDraftPollTimer);
+        state.councilDraftPollTimer = null;
+      }
+      if (state.mode === "preview") return;
+      let ticks = 0;
+      state.councilDraftPollTimer = setInterval(async () => {
+        ticks++;
+        if (ticks > 30) {
+          clearInterval(state.councilDraftPollTimer);
+          state.councilDraftPollTimer = null;
+          return;
+        }
+        await syncCouncilDraftNow(true);
+      }, 2000);
+    }
+
+    async function autoFillCouncilFromPrompt() {
+      const prompt = (document.getElementById("councilPrompt")?.value || "").trim();
+      const sys = (document.getElementById("councilSystem")?.value || "").trim();
+      const cwd = (document.getElementById("councilCwd")?.value || document.getElementById("taskCwd")?.value || "").trim();
+      const statusEl = document.getElementById("councilAutoFillStatus");
+      const btn = document.getElementById("btnAutoFillCouncil");
+      const area = document.getElementById("councilResultsArea");
+
+      if (!prompt) {
+        if (statusEl) {
+          statusEl.className = "text-[11px] text-[var(--warning)]";
+          statusEl.textContent = "⚠️ 请先输入会诊议题";
+        }
+        return;
+      }
+
+      const availableIds = (state.providers || []).filter((p) => p.available).map((p) => p.id).join(", ");
+      const chatInstruction = [
+        "请深度理解以下会诊议题，帮我设计一个互补的「多模型评审团」（通常 2~5 个不同专家视角席位），然后直接调用 `model-orchestrator` MCP 工具 `set_council_draft` 将设计好的评审席位填充到控制台 Council 面板：",
+        "",
+        `【会诊议题】\n${prompt}`,
+        cwd ? `\n【目标工作区目录】${cwd}` : "",
+        sys ? `\n【现有共享系统指令】${sys}` : "",
+        availableIds ? `\n【本机可用调用商】${availableIds}` : "",
+        "",
+        "【填充规则】",
+        "1. 除非我在议题里明确指定了某个席位使用哪个调用商或模型，否则该席位的 `target`、`model`、`effort` 请统一留空字符串 `\"\"`，方便我在面板里按每个专家视角自由挑选模型。",
+        "2. 如果我在议题里明确提到了调用商或模型（如 codex / dsh / codebuddy / claude / antigravity 等），请自动填入对应席位。",
+        "3. 为每个席位设置清晰且互不重叠的专家评审视角 `role`，如有需要可同时填充 `systemPrompt`。",
+        "4. 只调用 `set_council_draft` 填充草稿，不要立即召集执行，等我在面板选好模型后手动点召集。",
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = `<span class="spinner"></span> 正在发给会话 AI...`;
+      }
+
+      if (state.mode === "mcp-app") {
+        try {
+          await sendMcpRequest(
+            "ui/message",
+            { role: "user", content: { type: "text", text: chatInstruction } },
+            2000
+          );
+          if (statusEl) {
+            statusEl.className = "text-[11px] text-[var(--primary)] font-medium";
+            statusEl.textContent = "🧠 已发送给当前会话 AI 思考，完成后将自动回填席位...";
+          }
+          if (area) {
+            area.innerHTML = `<div class="p-2.5 rounded bg-[var(--background)] border border-[var(--primary)] text-[var(--primary)]">🧠 已将会诊议题发给当前会话 AI 规划评审团！AI 调用 <code>set_council_draft</code> 后本面板会自动填充（也可随时点「📥 同步 AI 填充」）。</div>`;
+          }
+          startCouncilDraftPolling();
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = "✨ 让会话 AI 思考并填充评审团";
+          }
+          return;
+        } catch {
+          // fallback to clipboard
+        }
+      }
+
+      const copied = await copyToClipboard(chatInstruction);
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "✨ 让会话 AI 思考并填充评审团";
+      }
+      if (statusEl) {
+        statusEl.className = "text-[11px] text-[var(--primary)] font-medium";
+        statusEl.textContent = copied ? "✓ 已复制规划指令，发给当前会话后点「📥 同步 AI 填充」" : "📋 请复制下方指令发给当前会话";
+      }
+      if (area) {
+        area.innerHTML = `
+          <div class="p-3 rounded-lg bg-[var(--background)] border border-[var(--primary)] space-y-1.5">
+            <div class="font-semibold text-[var(--primary)]">${copied ? "✅ 已复制「AI 规划评审团」指令，请粘贴发给当前会话：" : "📋 请复制下方指令发给当前会话："}</div>
+            <pre class="p-2 rounded bg-[var(--card)] border border-[var(--border)] font-mono text-[11px] whitespace-pre-wrap break-words max-h-48 overflow-y-auto select-all">${escapeHtml(chatInstruction)}</pre>
+          </div>
+        `;
+      }
+      startCouncilDraftPolling();
+    }
+
+    async function sendCouncilToChat() {
+      const text = document.getElementById("councilChatPreview")?.textContent || "";
+      const area = document.getElementById("councilResultsArea");
+      const btn = document.getElementById("btnSendCouncilToChat");
+      if (!text) return;
+
+      if (state.mode === "mcp-app") {
+        if (btn) {
+          btn.disabled = true;
+          btn.innerHTML = `<span class="spinner"></span> 正在发送...`;
+        }
+        try {
+          await sendMcpRequest(
+            "ui/message",
+            { role: "user", content: { type: "text", text } },
+            1500
+          );
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = "✓ 已发送到当前对话";
+            setTimeout(() => { btn.textContent = "💬 发送指令到当前对话"; }, 1800);
+          }
+          if (area) {
+            area.innerHTML = `<div class="p-2.5 rounded bg-[var(--background)] border border-[var(--success)] text-[var(--success)]">✅ 已通过 MCP 通道将评审团指令直接发送到当前 Antigravity 对话！</div>`;
+          }
+          return;
+        } catch {
+          if (btn) btn.disabled = false;
+        }
+      }
+
+      const copied = await copyToClipboard(text);
+      if (btn) {
+        btn.textContent = copied ? "✓ 已复制对话指令" : "📋 请手动复制";
+        setTimeout(() => { btn.textContent = "💬 发送指令到当前对话"; }, 1800);
+      }
+      if (area) {
+        area.innerHTML = `
+          <div class="p-3 rounded-lg bg-[var(--background)] border border-[var(--success)] space-y-1.5">
+            <div class="font-semibold text-[var(--success)]">${copied ? "✅ 已将评审团对话指令复制到剪贴板，请直接 Ctrl+V 发送：" : "📋 请复制下方指令到聊天框："}</div>
+            <div class="p-2 rounded bg-[var(--card)] border border-[var(--border)] font-mono text-[11px] break-all select-all">${escapeHtml(text)}</div>
+          </div>
+        `;
+      }
+    }
+
     function renderCouncilRows() {
       const box = document.getElementById("councilRows");
-      const defaultRoles = {
-        antigravity: "主控全局架构与综合裁判视角",
-        codex: "务实实现与边界条件专家",
-        claude: "系统架构与可维护性专家",
-        dsh: "深度推理与算法性能专家",
-      };
-      box.innerHTML = state.providers
-        .slice(0, 5)
-        .map((p) => {
-          const effs = getEffortsForModel(p.id, p.defaultModel).efforts;
+      if (!box) return;
+      ensureCouncilMembersInitialized();
+
+      const countSel = document.getElementById("councilCountSelect");
+      if (countSel) {
+        const n = state.councilMembers.length;
+        if ([2, 3, 4, 5, 6].includes(n)) countSel.value = String(n);
+      }
+
+      box.innerHTML = state.councilMembers
+        .map((mem, idx) => {
+          const missing = !mem.target;
+          const prov = mem.target ? (state.providers || []).find((x) => x.id === mem.target) : null;
+          const models = prov?.models || [];
+          if (prov && models.length && !models.some((x) => x.id === mem.model)) {
+            mem.model = prov.defaultModel || models[0].id;
+          }
+          const effs = prov ? getEffortsForModel(mem.target, mem.model).efforts : [];
           return `
-            <div class="grid grid-cols-12 gap-1.5 items-center p-1.5 rounded bg-[var(--background)] border border-[var(--border)]">
-              <label class="col-span-2 flex items-center gap-1.5 font-semibold truncate cursor-pointer">
-                <input type="checkbox" class="c-chk" data-id="${escapeHtml(p.id)}" ${p.available && p.id !== "ollama" && p.id !== "antigravity" ? "checked" : ""} onchange="updateCouncilOutput()" />
-                <span>${p.id === "antigravity" ? "🧠" : p.available ? "🟢" : "⚪"} ${escapeHtml(p.id)}</span>
-              </label>
+            <div class="grid grid-cols-12 gap-1.5 items-center p-1.5 rounded bg-[var(--background)] border ${missing ? "border-[var(--warning)]" : "border-[var(--border)]"}">
+              <div class="col-span-3 flex items-center gap-1">
+                <span class="px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] font-mono text-[10px] text-[var(--muted-foreground)] shrink-0">#${idx + 1}</span>
+                <select onchange="onCouncilMemberChange(${idx}, 'target', this.value)" class="w-full px-1.5 py-1 rounded bg-[var(--card)] border ${missing ? "border-[var(--warning)] text-[var(--warning)]" : "border-[var(--border)]"} font-medium text-[11px]">
+                  <option value="" ${missing ? "selected" : ""}>— 待选择 —</option>
+                  ${(state.providers || [])
+                    .map(
+                      (p) =>
+                        `<option value="${escapeHtml(p.id)}" ${p.id === mem.target ? "selected" : ""}>${
+                          p.id === "antigravity" ? "🧠" : p.available ? "🟢" : "⚪"
+                        } ${escapeHtml(p.id)}</option>`
+                    )
+                    .join("")}
+                </select>
+              </div>
               <div class="col-span-3">
-                <select class="w-full px-1.5 py-1 rounded bg-[var(--card)] border border-[var(--border)] font-mono text-[11px]" data-cmodel="${escapeHtml(p.id)}" onchange="updateCouncilOutput()">
-                  ${(p.models || []).map((m) => `<option value="${escapeHtml(m.id)}" ${m.id === p.defaultModel ? "selected" : ""}>${escapeHtml(m.id)}</option>`).join("")}
+                <select onchange="onCouncilMemberChange(${idx}, 'model', this.value)" ${missing ? "disabled" : ""} class="w-full px-1.5 py-1 rounded bg-[var(--card)] border border-[var(--border)] font-mono text-[11px]">
+                  ${
+                    prov
+                      ? models.map((m) => `<option value="${escapeHtml(m.id)}" ${m.id === mem.model ? "selected" : ""}>${escapeHtml(m.id)}</option>`).join("")
+                      : `<option value="">(先选调用商)</option>`
+                  }
                 </select>
               </div>
               <div class="col-span-2">
-                <select class="w-full px-1.5 py-1 rounded bg-[var(--card)] border border-[var(--border)] font-mono text-[11px] text-[var(--primary)] font-semibold" data-ceffort="${escapeHtml(p.id)}" onchange="updateCouncilOutput()">
-                  ${renderEffortOptionsHtml(effs, p.defaultEffort)}
+                <select onchange="onCouncilMemberChange(${idx}, 'effort', this.value)" ${missing ? "disabled" : ""} class="w-full px-1.5 py-1 rounded bg-[var(--card)] border border-[var(--border)] font-mono text-[11px] text-[var(--primary)] font-semibold">
+                  ${prov ? renderEffortOptionsHtml(effs, mem.effort) : `<option value="">—</option>`}
                 </select>
               </div>
-              <div class="col-span-5">
-                <input class="w-full px-2 py-1 rounded bg-[var(--card)] border border-[var(--border)] text-[11px]" data-crole="${escapeHtml(p.id)}" value="${escapeHtml(defaultRoles[p.id] || "独立技术评审员")}" oninput="updateCouncilOutput()" />
+              <div class="col-span-4 flex items-center gap-1">
+                <input oninput="onCouncilMemberChange(${idx}, 'role', this.value)" class="w-full px-2 py-1 rounded bg-[var(--card)] border border-[var(--border)] text-[11px]" value="${escapeHtml(mem.role || "")}" placeholder="评审视角说明" />
+                ${
+                  state.councilMembers.length > 1
+                    ? `<button onclick="removeCouncilMember(${idx})" title="移除此席位" class="px-1.5 py-1 rounded bg-[var(--card)] border border-[var(--border)] hover:border-[var(--error)] text-[var(--error)] shrink-0">✕</button>`
+                    : ""
+                }
               </div>
             </div>
           `;
@@ -1965,20 +2636,20 @@
     }
 
     function updateCouncilOutput() {
-      const chks = Array.from(document.querySelectorAll(".c-chk:checked"));
+      ensureCouncilMembersInitialized();
       const prompt = (document.getElementById("councilPrompt")?.value || "请评审当前架构方案").trim();
-      const members = chks.map((c) => {
-        const id = c.getAttribute("data-id");
-        const m = document.querySelector(`[data-cmodel="${id}"]`)?.value || "";
-        const ef = document.querySelector(`[data-ceffort="${id}"]`)?.value || "";
-        const r = document.querySelector(`[data-crole="${id}"]`)?.value || "";
-        return { target: id, model: m, effort: ef, role: r };
-      });
+      const cwd = (document.getElementById("councilCwd")?.value || "").trim();
+      const members = (state.councilMembers || []).map((m) => ({
+        target: m.target,
+        model: m.model,
+        effort: m.effort,
+        role: m.role,
+      }));
       const memberText = members
-        .map((x) => `${x.target}(型号:${x.model}${x.effort ? `, 思考等级:${x.effort}` : ""}${x.role ? `, 视角:${x.role}` : ""})`)
+        .map((x) => `${x.target || "[待选调用商]"}(型号:${x.model || "默认"}${x.effort ? `, 思考等级:${x.effort}` : ""}${x.role ? `, 视角:${x.role}` : ""})`)
         .join(" + ");
       document.getElementById("councilChatPreview").textContent =
-        `请召集多模型评审团 [${memberText || "codex + claude + dsh"}] 并行评估以下议题，并对比各方共识与分歧：${prompt}`;
+        `请调用 model-orchestrator 的 run_council（建议开启 background: true 以避开 300 秒同步超时）召集多模型评审团 [${memberText || "请先添加评审席位"}]${cwd ? ` 在工作区 "${cwd}" 下` : ""}并行评估以下议题，并对比各方共识与分歧：${prompt}`;
       return members;
     }
 
@@ -1986,11 +2657,25 @@
       const members = updateCouncilOutput();
       const prompt = (document.getElementById("councilPrompt")?.value || "").trim();
       const systemPrompt = (document.getElementById("councilSystem")?.value || "").trim();
+      const cwd =
+        (document.getElementById("councilCwd")?.value || "").trim() ||
+        (document.getElementById("taskCwd")?.value || "").trim() ||
+        (document.getElementById("revCwd")?.value || "").trim() ||
+        undefined;
+      const background = Boolean(document.getElementById("councilBg")?.checked);
       const btn = document.getElementById("btnRunCouncilNow");
       const chart = document.getElementById("councilLatencyChart");
       const area = document.getElementById("councilResultsArea");
 
       if (!members.length || !prompt) return;
+      const missingSeats = members
+        .map((m, i) => (!m.target ? `席位 #${i + 1}` : ""))
+        .filter(Boolean);
+      if (missingSeats.length > 0) {
+        area.innerHTML = `<div class="p-2.5 rounded bg-[var(--background)] border border-[var(--warning)] text-[var(--warning)]">⚠️ 请先为以下评审席位选择调用商与模型后再召集：<b>${escapeHtml(missingSeats.join("、"))}</b></div>`;
+        return;
+      }
+
       if (state.mode === "preview" || state.mode === "detecting") {
         const text = document.getElementById("councilChatPreview")?.textContent || "";
         const copied = await copyToClipboard(text);
@@ -2008,7 +2693,15 @@
           targets: members,
           prompt,
           systemPrompt: systemPrompt || undefined,
+          cwd,
+          background,
         });
+        if (res.jobId && res.status === "running") {
+          if (document.getElementById("councilAutoReportChat")?.checked) trackAutoReportJob(res.jobId);
+          area.innerHTML = `<div class="p-3 rounded bg-[var(--background)] border border-[var(--warning)] text-[var(--warning)]">⏳ 后台评审团任务已启动：<b>${escapeHtml(res.jobId)}</b>（可在「后台任务与耗时监控」页签实时监视各模型工作画面${document.getElementById("councilAutoReportChat")?.checked ? "，完成后将自动同步到当前会话" : ""}）</div>`;
+          refreshAll();
+          return;
+        }
         const results = res.results || [];
         const maxDur = Math.max(...results.map((r) => r.durationMs || 1), 1);
 
@@ -2018,13 +2711,14 @@
             ${results
               .map((r) => {
                 const pct = Math.max(5, Math.round(((r.durationMs || 0) / maxDur) * 100));
+                const tokBadge = formatUsageBadge(r.usage);
                 return `
                   <div class="grid grid-cols-12 gap-2 items-center text-[11px]">
                     <span class="col-span-3 font-mono font-semibold truncate">${escapeHtml(r.target)} (${escapeHtml(r.model)})</span>
-                    <div class="col-span-7 h-2 rounded bg-[var(--card)] overflow-hidden">
+                    <div class="col-span-6 h-2 rounded bg-[var(--card)] overflow-hidden">
                       <div class="h-full bg-[var(--primary)]" style="width:${pct}%"></div>
                     </div>
-                    <span class="col-span-2 font-mono text-right">${r.durationMs || 0} ms</span>
+                    <span class="col-span-3 font-mono text-right">${tokBadge ? `<span class="text-[var(--success)] mr-1">${escapeHtml(tokBadge)}</span>` : ""}${r.durationMs || 0} ms</span>
                   </div>
                 `;
               })
@@ -2032,7 +2726,16 @@
           </div>
         `;
 
+        const councilReport = [
+          `【Model Orchestrator 多模型评审团完成】议题：${prompt.slice(0, 180)}`,
+          ...results.map((r) => `\n### ${r.target} (${r.model}) · ${r.ok ? `${r.durationMs}ms` : "失败"}\n${String(r.output || r.error || "(无输出)").slice(0, 1800)}`),
+        ].join("\n");
+        state.lastResultReportText = councilReport;
+
         area.innerHTML = `
+          <div class="flex justify-end mb-1.5">
+            <button onclick="pushLastResultToChat(this)" class="px-2.5 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] text-[11px] font-medium hover:opacity-90">💬 同步评审结果到当前会话</button>
+          </div>
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
             ${results
               .map(
@@ -2049,6 +2752,9 @@
               .join("")}
           </div>
         `;
+        if (document.getElementById("councilAutoReportChat")?.checked) {
+          pushResultToChat(councilReport, null, true);
+        }
         refreshAll();
       } catch (err) {
         area.innerHTML = `<div class="p-3 rounded bg-[var(--background)] border border-[var(--error)] text-[var(--error)]">评审团调用失败: ${escapeHtml(err.message)}</div>`;
@@ -2259,6 +2965,7 @@
           state.liveLogText = "";
         }
         renderLiveMonitor();
+        checkAutoReportJobs(state.jobs);
         if (!silent && btn) {
           btn.textContent = "✓ 已同步";
           setTimeout(() => {
@@ -2540,17 +3247,62 @@
       }
     }
 
-    async function resumePausedJob(jobId) {
+    let pendingResumeJobId = "";
+
+    function openResumeModal(jobId) {
+      if (!jobId || state.mode === "preview") return;
+      pendingResumeJobId = jobId;
+      const task = getUnifiedTasks().find((t) => t.jobId === jobId);
+      const modal = document.getElementById("resumeJobModal");
+      const info = document.getElementById("resumeModalInfo");
+      const input = document.getElementById("resumeExtraPromptInput");
+      if (!modal || !info || !input) {
+        resumePausedJob(jobId, "");
+        return;
+      }
+      const actionLabel = task?.action || "job";
+      const hint =
+        actionLabel === "pipeline"
+          ? `流水线断点续跑：将自动跳过已通过的前序阶段${task?.checkpoint ? `（已完成 ${task.checkpoint.completedStages}/${task.checkpoint.totalStages}）` : ""}，从断点继续执行。`
+          : actionLabel === "council"
+          ? "评审团续跑：已成功席位在无新补充指令时自动复用；失败/超时席位将自动带上上一轮已输出的部分结论继续补全，不会白费进度。"
+          : "任务续跑：将自动携带上一轮已有输出作为上下文继续推进。";
+      info.textContent = `任务 ${jobId} (${actionLabel}) · ${hint}`;
+      input.value = "";
+      modal.classList.remove("hidden");
+      setTimeout(() => input.focus(), 50);
+    }
+
+    function closeResumeModal() {
+      pendingResumeJobId = "";
+      const modal = document.getElementById("resumeJobModal");
+      if (modal) modal.classList.add("hidden");
+    }
+
+    async function confirmResumeJob() {
+      const jobId = pendingResumeJobId;
+      const input = document.getElementById("resumeExtraPromptInput");
+      const extraPrompt = input ? input.value.trim() : "";
+      closeResumeModal();
+      if (jobId) await resumePausedJob(jobId, extraPrompt);
+    }
+
+    async function resumePausedJob(jobId, extraPrompt = "") {
       if (!jobId || state.mode === "preview") return;
       try {
-        const res = await callTool("job_resume", { jobId });
+        const payload = { jobId };
+        if (extraPrompt) payload.extraPrompt = extraPrompt;
+        const res = await callTool("job_resume", payload);
         if (res?.ok === false) {
           setJobsBanner(`❌ 续跑失败：${res.error || res.message || "请先重载 MCP Server"}`, "error");
           return;
         }
         if (Array.isArray(res?.jobs)) state.jobs = res.jobs;
         if (Array.isArray(res?.liveRuns)) state.liveRuns = res.liveRuns;
-        setJobsBanner(res?.message || "▶️ 已从断点继续执行流水线", "success");
+        if (document.getElementById("councilAutoReportChat")?.checked || document.getElementById("taskAutoReportChat")?.checked) {
+          trackAutoReportJob(jobId);
+        }
+        setJobsBanner(res?.message || "▶️ 已从断点继续执行任务", "success");
         renderJobsAndHistory();
         renderLiveMonitor();
         pollLiveMonitorNow(true);
@@ -2660,6 +3412,154 @@
       return `${(n / 1000).toFixed(2)} s (${n} ms)`;
     }
 
+    function formatTokensShort(n) {
+      const v = Number(n) || 0;
+      if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
+      if (v >= 10_000) return `${(v / 1000).toFixed(1)}k`;
+      if (v >= 1000) return `${(v / 1000).toFixed(2)}k`;
+      return String(v);
+    }
+
+    function formatUsageBadge(usage) {
+      if (!usage || typeof usage !== "object") return "";
+      const inT = Number(usage.inputTokens ?? usage.input_tokens ?? usage.prompt_tokens ?? 0) || 0;
+      const outT = Number(usage.outputTokens ?? usage.output_tokens ?? usage.completion_tokens ?? 0) || 0;
+      const tot = Number(usage.totalTokens ?? usage.total_tokens ?? 0) || inT + outT;
+      if (tot <= 0) return "";
+      const prefix = usage.estimated ? "~" : "";
+      const detail = inT || outT ? ` (↑${formatTokensShort(inT)} / ↓${formatTokensShort(outT)})` : "";
+      return `🪙 ${prefix}${formatTokensShort(tot)} tok${detail}`;
+    }
+
+    async function refreshAntigravityQuota(silent = false) {
+      const btn = document.getElementById("btnRefreshQuota");
+      if (!silent && btn) {
+        btn.disabled = true;
+        btn.innerHTML = `<span class="spinner"></span> 查询中...`;
+      }
+      if (state.mode === "preview") {
+        renderTokenAndQuotaPanel();
+        if (!silent && btn) {
+          btn.disabled = false;
+          btn.textContent = "↻ 刷新配额";
+        }
+        return;
+      }
+      try {
+        const res = await callTool("job_status", { includeQuota: true });
+        if (res?.antigravityQuota) {
+          state.antigravityQuota = res.antigravityQuota;
+        }
+        renderTokenAndQuotaPanel();
+      } catch {
+        // ignore
+      } finally {
+        if (!silent && btn) {
+          btn.disabled = false;
+          btn.textContent = "↻ 刷新配额";
+        }
+      }
+    }
+
+    function renderTokenAndQuotaPanel() {
+      const sumBox = document.getElementById("tokenSummaryArea");
+      const totalBadge = document.getElementById("tokenGrandTotalBadge");
+      const quotaBox = document.getElementById("agyQuotaArea");
+
+      // 1. Aggregate token usage per provider/model from history
+      if (sumBox) {
+        const buckets = new Map();
+        const addBucket = (target, model, usage) => {
+          if (!usage || typeof usage !== "object") return;
+          const inT = Number(usage.inputTokens ?? usage.input_tokens ?? usage.prompt_tokens ?? 0) || 0;
+          const outT = Number(usage.outputTokens ?? usage.output_tokens ?? usage.completion_tokens ?? 0) || 0;
+          const tot = Number(usage.totalTokens ?? usage.total_tokens ?? 0) || inT + outT;
+          if (tot <= 0) return;
+          const key = `${target || "unknown"} · ${model || "default"}`;
+          const prev = buckets.get(key) || { key, target: target || "unknown", model: model || "default", inputTokens: 0, outputTokens: 0, totalTokens: 0, calls: 0, estimated: false };
+          prev.inputTokens += inT;
+          prev.outputTokens += outT;
+          prev.totalTokens += tot;
+          prev.calls += 1;
+          if (usage.estimated) prev.estimated = true;
+          buckets.set(key, prev);
+        };
+
+        for (const h of state.history || []) {
+          const items = Array.isArray(h.breakdown) && h.breakdown.length > 0 ? h.breakdown : [];
+          let addedFromBreakdown = false;
+          for (const it of items) {
+            if (it.usage) {
+              addBucket(it.target || h.target, it.model || h.model, it.usage);
+              addedFromBreakdown = true;
+            }
+          }
+          if (!addedFromBreakdown && h.usage) {
+            addBucket(h.target, h.model, h.usage);
+          }
+        }
+
+        const rows = Array.from(buckets.values()).sort((a, b) => b.totalTokens - a.totalTokens);
+        const grandTotal = rows.reduce((acc, r) => acc + r.totalTokens, 0);
+        const anyEst = rows.some((r) => r.estimated);
+        if (totalBadge) {
+          totalBadge.textContent = grandTotal > 0 ? `合计 ${anyEst ? "~" : ""}${formatTokensShort(grandTotal)} tok` : "暂无记录";
+        }
+
+        if (!rows.length) {
+          sumBox.innerHTML = `<div class="p-3 text-center text-[var(--muted-foreground)] border border-dashed border-[var(--border)] rounded">执行任务后将自动统计各调用商/模型的精确与估算 Token 消耗。</div>`;
+        } else {
+          const maxTok = Math.max(...rows.map((r) => r.totalTokens), 1);
+          sumBox.innerHTML = rows
+            .map((r) => {
+              const pct = Math.max(6, Math.round((r.totalTokens / maxTok) * 100));
+              return `
+                <div class="space-y-0.5">
+                  <div class="flex items-center justify-between gap-2 text-[11px] font-mono">
+                    <span class="truncate font-medium" title="${escapeHtml(r.key)}">${escapeHtml(r.key)} <span class="text-[var(--muted-foreground)]">(${r.calls}次)</span></span>
+                    <span class="shrink-0">${r.estimated ? "~" : ""}${escapeHtml(formatTokensShort(r.totalTokens))} tok <span class="text-[10px] text-[var(--muted-foreground)]">(↑${escapeHtml(formatTokensShort(r.inputTokens))}/↓${escapeHtml(formatTokensShort(r.outputTokens))})</span></span>
+                  </div>
+                  <div class="w-full h-2 rounded bg-[var(--background)] overflow-hidden">
+                    <div class="h-full ${r.target === "antigravity" ? "bg-[var(--success)]" : "bg-[var(--primary)]"}" style="width:${pct}%"></div>
+                  </div>
+                </div>
+              `;
+            })
+            .join("");
+        }
+      }
+
+      // 2. Render Antigravity real-time quota from `agy usage`
+      if (quotaBox) {
+        const q = state.antigravityQuota;
+        if (!q) {
+          quotaBox.innerHTML = `<div class="p-3 text-center text-[var(--muted-foreground)] border border-dashed border-[var(--border)] rounded">点击右上角「↻ 刷新配额」实时读取本机 <code>agy usage</code> 剩余额度（0 额外 Token）。</div>`;
+        } else if (!q.ok || !Array.isArray(q.quotas) || q.quotas.length === 0) {
+          quotaBox.innerHTML = `<div class="p-2.5 rounded bg-[var(--background)] border border-[var(--warning)] text-[var(--warning)] text-[11px]">⚠️ 暂未获取到配额：${escapeHtml(q.error || "请确认本机 agy CLI 已登录")}</div>`;
+        } else {
+          quotaBox.innerHTML = q.quotas
+            .map((item) => {
+              const rem = Number(item.remainingPct) || 0;
+              const barColor = rem >= 50 ? "bg-[var(--success)]" : rem >= 20 ? "bg-[var(--warning)]" : "bg-[var(--error)]";
+              const resetText = item.resetAt ? `重置: ${item.resetAt.replace("T", " ").slice(0, 16)} UTC` : "";
+              return `
+                <div class="space-y-0.5">
+                  <div class="flex items-center justify-between gap-2 text-[11px] font-mono">
+                    <span class="truncate">${escapeHtml(item.group)} · <span class="text-[var(--muted-foreground)]">${escapeHtml(item.window.replace(/ Remaining$/i, ""))}</span></span>
+                    <span class="font-semibold shrink-0">剩余 ${rem}%</span>
+                  </div>
+                  <div class="w-full h-2 rounded bg-[var(--background)] overflow-hidden">
+                    <div class="h-full ${barColor}" style="width:${Math.max(2, Math.min(100, rem))}%"></div>
+                  </div>
+                  ${resetText ? `<div class="text-[10px] text-[var(--muted-foreground)] font-mono text-right">${escapeHtml(resetText)}</div>` : ""}
+                </div>
+              `;
+            })
+            .join("");
+        }
+      }
+    }
+
     async function selectUnifiedTask(uid) {
       state.selectedTaskUid = uid;
       state.liveFilterTaskUid = uid;
@@ -2729,15 +3629,13 @@
           status: j.status || (pairedHist?.ok === false ? "failed" : "completed"),
           pauseRequested: Boolean(j.pauseRequested),
           checkpoint: j.checkpoint || null,
-          canResume: Boolean(
-            j.checkpoint?.canResume ||
-              (j.action === "pipeline" && (j.status === "paused" || j.status === "failed" || j.status === "cancelled"))
-          ),
+          canResume: Boolean(j.jobId && j.status !== "running"),
           ok: j.status === "completed" || (j.status !== "failed" && j.status !== "cancelled" && j.status !== "paused" && pairedHist?.ok !== false),
           prompt: pairedHist?.prompt || j.promptPreview || "",
           outputPreview: pairedHist?.outputPreview || "",
           timestamp: j.createdAt || pairedHist?.timestamp || "",
           durationMs: durMs,
+          usage: pairedHist?.usage || null,
           breakdown: pairedHist
             ? getHistoryBreakdown(pairedHist)
             : [
@@ -2748,6 +3646,7 @@
                   durationMs: durMs,
                   ok: j.status !== "failed" && j.status !== "cancelled",
                   note: j.status,
+                  usage: null,
                 },
               ],
         });
@@ -2769,6 +3668,7 @@
           outputPreview: h.outputPreview || "",
           timestamp: h.timestamp || "",
           durationMs: h.durationMs || 0,
+          usage: h.usage || null,
           breakdown: getHistoryBreakdown(h),
         });
       }
@@ -2847,7 +3747,7 @@
                   }
                   ${
                     t.jobId && t.canResume && t.status !== "running"
-                      ? `<button onclick="resumePausedJob('${escapeHtml(t.jobId)}')" title="从断点继续执行剩余阶段，跳过已通过的阶段" class="px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--success)] text-[var(--success)]">▶️ 续跑</button>`
+                      ? `<button onclick="openResumeModal('${escapeHtml(t.jobId)}')" title="保留已有产出继续执行，并可补充提示词" class="px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--success)] text-[var(--success)]">▶️ 续跑/补充</button>`
                       : ""
                   }
                   ${t.jobId && t.status === "running" ? `<button onclick="cancelRunningJob('${escapeHtml(t.jobId)}')" class="px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--warning)] text-[var(--warning)]">取消</button>` : ""}
@@ -2868,9 +3768,12 @@
           .join("");
       }
 
+      renderTokenAndQuotaPanel();
+
       const items = selected.breakdown || [];
       const totalMs = Math.max(selected.durationMs || items.reduce((acc, it) => acc + (it.durationMs || 0), 0), 1);
       const maxItemMs = Math.max(...items.map((it) => it.durationMs || 0), 1);
+      const selectedUsageText = formatUsageBadge(selected.usage);
 
       chartBox.innerHTML = `
         <div class="p-3 rounded bg-[var(--background)] border border-[var(--primary)] space-y-2.5">
@@ -2878,23 +3781,27 @@
             <div class="font-semibold text-xs truncate">
               ${selected.status === "running" ? "⏳" : selected.ok ? "✅" : "❌"} <span class="font-mono text-[var(--primary)]">${escapeHtml(selected.action)}</span> · ${escapeHtml(selected.target)}
             </div>
-            <span class="font-mono text-xs font-semibold shrink-0">${selected.status === "running" ? "运行中..." : escapeHtml(formatDurationHuman(selected.durationMs))}</span>
+            <div class="flex items-center gap-2 shrink-0 font-mono text-xs font-semibold">
+              ${selectedUsageText ? `<span class="text-[11px] text-[var(--success)]">${escapeHtml(selectedUsageText)}</span>` : ""}
+              <span>${selected.status === "running" ? "运行中..." : escapeHtml(formatDurationHuman(selected.durationMs))}</span>
+            </div>
           </div>
           <div class="text-[11px] text-[var(--muted-foreground)] break-words">
             <span class="font-semibold text-[var(--foreground)]">任务内容：</span>${escapeHtml(selected.prompt || "(无提示词)")}
           </div>
           <div class="space-y-2 pt-1.5 border-t border-[var(--border)]">
-            <div class="text-[11px] font-medium text-[var(--muted-foreground)]">阶段 / 模型耗时拆解：</div>
+            <div class="text-[11px] font-medium text-[var(--muted-foreground)]">阶段 / 模型耗时与 Token 拆解：</div>
             ${items
               .map((it) => {
                 const dur = it.durationMs || 0;
                 const barPct = Math.max(6, Math.round((dur / maxItemMs) * 100));
                 const sharePct = Math.min(100, Math.round((dur / totalMs) * 100));
+                const tokBadge = formatUsageBadge(it.usage);
                 return `
                   <div class="space-y-0.5">
-                    <div class="flex items-center justify-between text-[11px] font-mono">
-                      <span class="truncate max-w-[65%]" title="${escapeHtml(it.label)}">${it.ok === false ? "⚠️ " : "● "}${escapeHtml(it.label)}${it.note ? ` [${escapeHtml(it.note)}]` : ""}</span>
-                      <span>${escapeHtml(formatDurationHuman(dur))} · ${sharePct}%</span>
+                    <div class="flex items-center justify-between gap-2 text-[11px] font-mono">
+                      <span class="truncate max-w-[55%]" title="${escapeHtml(it.label)}">${it.ok === false ? "⚠️ " : "● "}${escapeHtml(it.label)}${it.note ? ` [${escapeHtml(it.note)}]` : ""}</span>
+                      <span class="shrink-0">${tokBadge ? `<span class="text-[var(--success)] mr-1.5">${escapeHtml(tokBadge)}</span>` : ""}${escapeHtml(formatDurationHuman(dur))} · ${sharePct}%</span>
                     </div>
                     <div class="w-full h-2.5 rounded bg-[var(--card)] overflow-hidden">
                       <div class="h-full ${it.ok === false ? "bg-[var(--error)]" : "bg-[var(--primary)]"}" style="width:${barPct}%"></div>
@@ -3045,6 +3952,7 @@
       syncLivePollTimer();
       if (name === "jobs" && state.mode !== "preview") {
         pollLiveMonitorNow(true);
+        if (!state.antigravityQuota) refreshAntigravityQuota(true);
       }
     }
 
@@ -3062,6 +3970,7 @@
       renderCouncilRows();
       renderReviewSelectors();
       renderLiveMonitor();
+      renderTokenAndQuotaPanel();
       renderJobsAndHistory();
     }
 
